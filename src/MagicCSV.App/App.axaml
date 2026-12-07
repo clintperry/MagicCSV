@@ -8,6 +8,9 @@
         <!-- Grid display font. Replaced at startup and from View > Font… (see DisplaySettings). -->
         <x:Double x:Key="GridFontSize">12</x:Double>
         <FontFamily x:Key="GridFontFamily">fonts:Inter#Inter</FontFamily>
+        <!-- The header template reserves room for a sort glyph we don't use; reclaim it so the
+             filter dropdown sits at the far right of the header. -->
+        <x:Double x:Key="DataGridSortIconMinWidth">0</x:Double>
     </Application.Resources>
 
     <Application.Styles>
@@ -33,7 +36,7 @@
         </Style>
         <Style Selector="DataGridColumnHeader">
             <Setter Property="MinHeight" Value="0" />
-            <Setter Property="Padding" Value="6,0,6,0" />
+            <Setter Property="Padding" Value="6,0,4,0" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="FontSize" Value="{DynamicResource GridFontSize}" />
             <Setter Property="FontFamily" Value="{DynamicResource GridFontFamily}" />

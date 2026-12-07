@@ -37,7 +37,9 @@ dotnet run --project src/MagicCSV.App
 - **Fill handle**: the small square at the bottom-right of the current cell.
   - Drag it down, up, left or right to fill. Numbers, and text ending in a number (`Item 9`, `A007`), count up by one per cell (down when filling up/left). Hold Ctrl/Cmd while releasing to copy the same value instead.
   - Double-click it to fill down as far as the data in the neighboring column goes (adds one per row). Ctrl/Cmd+double-click fills the same value.
-- **Auto-fit columns**: double-click a column header divider to fit the column to its contents. Double-click the top-left corner, or use View > AutoFit All Columns, to fit every column.
+- **Select all**: click the top-left corner (or press Ctrl/Cmd+A) to select every cell. Copy, cut and Delete then act on all of them.
+- **Auto-fit columns**: double-click a column header divider to fit the column to its contents. With all cells selected, the same double-click fits every column (also View > AutoFit All Columns).
+- **Header menus**: right-click a column header for Cut, Copy, Paste, Insert Column Left/Right, Delete Column, Clear Contents, Sort, Filter, Rename Header, Column Width, AutoFit, Hide and Unhide. Right-click a row header for Cut, Copy, Paste, Insert Rows Above/Below, Delete Rows and Clear Contents (acting on all selected rows). Data changes from these menus can be undone.
 - **Sort and filter**: every column header has a dropdown with Sort A to Z / Z to A and a searchable checklist of the column's values. Sorting and filtering only change the view: saving always writes every row in the original order. Use Data > Apply Sort to File to reorder the rows permanently.
 - **Text to Columns** (Data menu): split a column by delimiters (tab, semicolon, comma, space, other; optional text qualifier and "treat consecutive delimiters as one") or at fixed character positions, with a live preview. New columns are inserted to the right, so nothing is overwritten.
 - **Display font** (View > Font…): choose the grid font family and size. Defaults to a compact 12px Inter, and the choice is saved to `settings.json` in the user's app-data folder (`%APPDATA%\MagicCSV` on Windows).
