@@ -26,6 +26,9 @@
                 <MenuItem Header="E_xit" Click="OnExitClick" />
             </MenuItem>
             <MenuItem Header="_Edit">
+                <MenuItem x:Name="UndoMenuItem" Header="{Binding UndoHeader}" Command="{Binding UndoCommand}" />
+                <MenuItem x:Name="RedoMenuItem" Header="{Binding RedoHeader}" Command="{Binding RedoCommand}" />
+                <Separator />
                 <MenuItem Header="Insert Row _Above" Command="{Binding InsertRowAboveCommand}" />
                 <MenuItem x:Name="InsertRowBelowMenuItem" Header="Insert Row _Below" Command="{Binding InsertRowBelowCommand}" />
                 <MenuItem Header="_Delete Row" Command="{Binding DeleteRowCommand}" />

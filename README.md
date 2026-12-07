@@ -7,7 +7,7 @@ A cross-platform CSV editor with an Excel-like editing experience, built with .N
 | Project | Purpose |
 | --- | --- |
 | `src/MagicCSV.App` | Avalonia desktop app (MVVM with CommunityToolkit.Mvvm, Avalonia DataGrid) |
-| `src/MagicCSV.Core` | UI-free CSV model: RFC 4180 parser, writer, delimiter detection, editable `CsvDocument`, fill series, text to columns, filter/sort state, settings |
+| `src/MagicCSV.Core` | UI-free CSV model: RFC 4180 parser, writer, delimiter detection, editable `CsvDocument`, fill series, text to columns, filter/sort state, undo stack, settings |
 | `tests/MagicCSV.Core.Tests` | xUnit v3 tests for the core library |
 
 ## Getting started
@@ -29,6 +29,7 @@ dotnet run --project src/MagicCSV.App
 - Delete / Backspace clears the current cell
 - Ctrl/Cmd+C, X, V copy, cut and paste; pasting a tab-separated block (e.g. from Excel) fills a range and grows the sheet
 - Ctrl/Cmd+N, O, S, Shift+S for New, Open, Save, Save As
+- Ctrl/Cmd+Z undoes, Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z redoes (also in the Edit menu). Undo covers cell edits, paste, cut, delete, fills, Text to Columns, row and column inserts/deletes, and Apply Sort to File (up to 200 steps). While a cell is being edited, Ctrl+Z undoes typing in that cell.
 - Edit menu: insert or delete rows and columns
 
 ## Spreadsheet features

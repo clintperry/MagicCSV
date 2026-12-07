@@ -121,6 +121,10 @@ public partial class MainWindow : Window
         Bind(SaveMenuItem, _vm.SaveCommand, Key.S);
         Bind(SaveAsMenuItem, _vm.SaveAsCommand, Key.S, KeyModifiers.Shift);
         Bind(InsertRowBelowMenuItem, _vm.InsertRowBelowCommand, Key.Enter, KeyModifiers.Shift);
+        Bind(UndoMenuItem, _vm.UndoCommand, Key.Z);
+        Bind(RedoMenuItem, _vm.RedoCommand, Key.Y);
+        // Ctrl+Shift+Z also redoes (the macOS / many-apps convention).
+        KeyBindings.Add(new KeyBinding { Gesture = new KeyGesture(Key.Z, cmd | KeyModifiers.Shift), Command = _vm.RedoCommand });
     }
 
     // ----- Display font -----

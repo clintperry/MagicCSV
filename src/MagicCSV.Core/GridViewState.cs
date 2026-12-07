@@ -24,6 +24,24 @@ public sealed class GridViewState
     public SortSpec? Sort { get; set; }
 
     public bool HasFilters => _filters.Count > 0;
+
+    /// <summary>Copy of the filters and sort, e.g. to restore alongside an undo snapshot.</summary>
+    public GridViewState Clone()
+    {
+        var copy = new GridViewState { Sort = Sort };
+        foreach (var (column, allowed) in _filters)
+            copy._filters[column] = new HashSet<string>(allowed, StringComparer.Ordinal);
+        return copy;
+    }
+
+    /// <summary>Replaces this state's filters and sort with another's.</summary>
+    public void CopyFrom(GridViewState other)
+    {
+        _filters.Clear();
+        foreach (var (column, allowed) in other._filters)
+            _filters[column] = new HashSet<string>(allowed, StringComparer.Ordinal);
+        Sort = other.Sort;
+    }
     public bool IsActive => HasFilters || Sort is not null;
 
     public bool IsFiltered(int column) => _filters.ContainsKey(column);

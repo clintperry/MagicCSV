@@ -16,14 +16,34 @@ public partial class MainViewModel : ViewModelBase
     /// <summary>Every row in document (file) order. <see cref="Rows"/> is the filtered/sorted view of these.</summary>
     private readonly List<RowViewModel> _allRows = [];
 
+    private readonly UndoStack _undo = new(limit: 200);
+
+    /// <summary>Cell changes collected while a multi-cell operation (fill, paste) runs; null otherwise.</summary>
+    private List<CellChange>? _batch;
+
+    /// <summary>One cell's old and new value, addressed by file row so it survives filtering and sorting.</summary>
+    private readonly record struct CellChange(int SourceRow, int Column, string OldValue, string NewValue);
+
     /// <summary>Design-time constructor.</summary>
     public MainViewModel() : this(null) { }
 
     public MainViewModel(IFileDialogService? files)
     {
         _files = files;
+        _undo.Changed += (_, _) =>
+        {
+            IsDirty = !_undo.IsAtSavedState;
+            UndoCommand.NotifyCanExecuteChanged();
+            RedoCommand.NotifyCanExecuteChanged();
+            OnPropertyChanged(nameof(UndoHeader));
+            OnPropertyChanged(nameof(RedoHeader));
+        };
         LoadDocument(_document, null);
     }
+
+    /// <summary>Edit menu text, e.g. "Undo Fill".</summary>
+    public string UndoHeader => _undo.UndoDescription is { } d ? $"_Undo {d}" : "_Undo";
+    public string RedoHeader => _undo.RedoDescription is { } d ? $"_Redo {d}" : "_Redo";
 
     /// <summary>
     /// Rows shown in the grid, after filters and sorting. Filtering and sorting are view-only:
@@ -87,6 +107,108 @@ public partial class MainViewModel : ViewModelBase
     [RelayCommand]
     private void New() => LoadDocument(CsvDocument.CreateEmpty(), null);
 
+    // ----- Undo / redo -----
+
+    private bool CanUndo() => _undo.CanUndo;
+    private bool CanRedo() => _undo.CanRedo;
+
+    [RelayCommand(CanExecute = nameof(CanUndo))]
+    private void Undo()
+    {
+        var description = _undo.UndoDescription;
+        if (_undo.Undo()) StatusText = $"Undid {description}";
+    }
+
+    [RelayCommand(CanExecute = nameof(CanRedo))]
+    private void Redo()
+    {
+        var description = _undo.RedoDescription;
+        if (_undo.Redo()) StatusText = $"Redid {description}";
+    }
+
+    /// <summary>Called by every row when a cell value changes through its indexer.</summary>
+    private void OnCellChanged(RowViewModel row, int column, string oldValue, string newValue)
+    {
+        Touch();
+        var change = new CellChange(row.SourceIndex, column, oldValue, newValue);
+        if (_batch is not null)
+            _batch.Add(change);
+        else
+            PushCellChanges("Edit", [change]);
+    }
+
+    /// <summary>Runs a multi-cell change (fill, paste, …) so it undoes as one step.</summary>
+    private void RecordCells(string description, Action change)
+    {
+        if (_batch is not null) { change(); return; } // already inside a batch
+        _batch = [];
+        try { change(); }
+        finally
+        {
+            var changes = _batch;
+            _batch = null;
+            if (changes.Count > 0) PushCellChanges(description, changes);
+        }
+    }
+
+    private void PushCellChanges(string description, IReadOnlyList<CellChange> changes)
+    {
+        _undo.Push(new DelegateUndoAction(description,
+            undo: () => { for (int i = changes.Count - 1; i >= 0; i--) ApplyCell(changes[i].SourceRow, changes[i].Column, changes[i].OldValue); },
+            redo: () => { foreach (var c in changes) ApplyCell(c.SourceRow, c.Column, c.NewValue); }));
+    }
+
+    private void ApplyCell(int sourceRow, int column, string value)
+    {
+        if (sourceRow >= 0 && sourceRow < _allRows.Count)
+            _allRows[sourceRow].SetSilently(column, value);
+        OnPropertyChanged(nameof(RowSummary));
+    }
+
+    /// <summary>
+    /// Runs a change to the sheet's shape (rows, columns, order). Undo swaps in a full copy of
+    /// the document and the filters/sort from before the change; redo swaps back.
+    /// </summary>
+    private void RecordStructural(string description, Action change)
+    {
+        var snapshot = DocumentSnapshot.Capture(_document);
+        var view = ViewState.Clone();
+        long before = _changeCount;
+        change();
+        if (_changeCount == before)
+            return; // the operation did nothing (e.g. deleting the only column)
+
+        void Swap()
+        {
+            var current = DocumentSnapshot.Capture(_document);
+            var currentView = ViewState.Clone();
+            snapshot.Restore(_document);
+            ViewState.CopyFrom(view);
+            snapshot = current;
+            view = currentView;
+            RebuildFromDocument();
+        }
+        _undo.Push(new DelegateUndoAction(description, Swap, Swap));
+    }
+
+    /// <summary>Recreates rows, columns and the view after the document was replaced by an undo/redo.</summary>
+    private void RebuildFromDocument()
+    {
+        int selected = SelectedRowIndex;
+        Columns.Clear();
+        foreach (var h in _document.Headers) Columns.Add(h);
+
+        _allRows.Clear();
+        foreach (var cells in _document.Rows)
+            _allRows.Add(new RowViewModel(cells, OnCellChanged) { SourceIndex = _allRows.Count });
+
+        ColumnsReset?.Invoke(this, EventArgs.Empty);
+        RefreshView();
+        if (Rows.Count > 0) SelectedRowIndex = Math.Clamp(selected, 0, Rows.Count - 1);
+        OnPropertyChanged(nameof(ColumnCount));
+        Touch();
+    }
+
     [RelayCommand]
     private async Task OpenAsync()
     {
@@ -128,13 +250,15 @@ public partial class MainViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void InsertRowAbove() => InsertRow(Math.Max(SelectedRowIndex, 0));
+    private void InsertRowAbove() => RecordStructural("Insert Row", () => InsertRow(Math.Max(SelectedRowIndex, 0)));
 
     [RelayCommand]
-    private void InsertRowBelow() => InsertRow(SelectedRowIndex < 0 ? Rows.Count : SelectedRowIndex + 1, below: true);
+    private void InsertRowBelow() => RecordStructural("Insert Row", () => InsertRow(SelectedRowIndex < 0 ? Rows.Count : SelectedRowIndex + 1, below: true));
 
     [RelayCommand]
-    private void DeleteRow()
+    private void DeleteRow() => RecordStructural("Delete Row", DeleteSelectedRow);
+
+    private void DeleteSelectedRow()
     {
         int index = SelectedRowIndex;
         if (index < 0 || index >= Rows.Count) return;
@@ -149,13 +273,15 @@ public partial class MainViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void InsertColumnLeft() => InsertColumn(Math.Max(CurrentColumnIndex, 0));
+    private void InsertColumnLeft() => RecordStructural("Insert Column", () => InsertColumn(Math.Max(CurrentColumnIndex, 0)));
 
     [RelayCommand]
-    private void InsertColumnRight() => InsertColumn(CurrentColumnIndex < 0 ? Columns.Count : CurrentColumnIndex + 1);
+    private void InsertColumnRight() => RecordStructural("Insert Column", () => InsertColumn(CurrentColumnIndex < 0 ? Columns.Count : CurrentColumnIndex + 1));
 
     [RelayCommand]
-    private void DeleteColumn()
+    private void DeleteColumn() => RecordStructural("Delete Column", DeleteCurrentColumn);
+
+    private void DeleteCurrentColumn()
     {
         int index = CurrentColumnIndex;
         if (index < 0 || index >= Columns.Count || Columns.Count == 1) return;
@@ -193,7 +319,9 @@ public partial class MainViewModel : ViewModelBase
     /// so the next save writes them in this order.
     /// </summary>
     [RelayCommand]
-    private void ApplySortToFile()
+    private void ApplySortToFile() => RecordStructural("Apply Sort to File", ApplySortToFileCore);
+
+    private void ApplySortToFileCore()
     {
         if (ViewState.Sort is null)
         {
@@ -265,6 +393,13 @@ public partial class MainViewModel : ViewModelBase
     /// </summary>
     public int FillRange(int row, int column, int targetRow, int targetColumn, FillMode mode)
     {
+        int filled = 0;
+        RecordCells("Fill", () => filled = FillRangeCore(row, column, targetRow, targetColumn, mode));
+        return filled;
+    }
+
+    private int FillRangeCore(int row, int column, int targetRow, int targetColumn, FillMode mode)
+    {
         if (!IsCell(row, column) || !IsCell(targetRow, targetColumn)) return 0;
 
         var seed = Rows[row][column];
@@ -319,6 +454,11 @@ public partial class MainViewModel : ViewModelBase
     public void ApplyTextToColumns(int column, TextToColumnsOptions options, bool splitHeader)
     {
         if (column < 0 || column >= Columns.Count) return;
+        RecordStructural("Text to Columns", () => ApplyTextToColumnsCore(column, options, splitHeader));
+    }
+
+    private void ApplyTextToColumnsCore(int column, TextToColumnsOptions options, bool splitHeader)
+    {
         int added = TextToColumns.Apply(_document, column, options, splitHeader);
         for (int i = 0; i < added; i++)
             ViewState.ColumnInserted(column + 1);
@@ -345,6 +485,16 @@ public partial class MainViewModel : ViewModelBase
         var block = CsvParser.Parse(text.TrimEnd('\r', '\n'), new CsvOptions { Delimiter = '\t', HasHeader = false });
         if (block.Count == 0) return;
 
+        // Growing the sheet is a structural change; otherwise only cells change.
+        bool grows = startColumn + block.Max(r => r.Length) > _document.ColumnCount || startRow + block.Count > Rows.Count;
+        if (grows)
+            RecordStructural("Paste", () => PasteBlockCore(startRow, startColumn, block));
+        else
+            RecordCells("Paste", () => PasteBlockCore(startRow, startColumn, block));
+    }
+
+    private void PasteBlockCore(int startRow, int startColumn, List<string[]> block)
+    {
         int neededColumns = startColumn + block.Max(r => r.Length);
         bool columnsChanged = false;
         while (_document.ColumnCount < neededColumns)
@@ -365,8 +515,7 @@ public partial class MainViewModel : ViewModelBase
         {
             var row = Rows[startRow + r];
             for (int c = 0; c < block[r].Length; c++)
-                row.Cells[startColumn + c] = block[r][c];
-            row.Refresh();
+                row[startColumn + c] = block[r][c];
         }
 
         if (columnsChanged)
@@ -401,7 +550,7 @@ public partial class MainViewModel : ViewModelBase
             : _allRows.Count;
 
         _document.InsertRow(source);
-        var row = new RowViewModel(_document.Rows[source], Touch);
+        var row = new RowViewModel(_document.Rows[source], OnCellChanged);
         _allRows.Insert(source, row);
         Rows.Insert(index, row);
         Renumber(source);
@@ -443,12 +592,13 @@ public partial class MainViewModel : ViewModelBase
 
         _allRows.Clear();
         foreach (var cells in doc.Rows)
-            _allRows.Add(new RowViewModel(cells, Touch) { SourceIndex = _allRows.Count });
+            _allRows.Add(new RowViewModel(cells, OnCellChanged) { SourceIndex = _allRows.Count });
 
         ViewState.Clear();
         FileName = file?.Name ?? "Untitled.csv";
         ColumnsReset?.Invoke(this, EventArgs.Empty);
         RefreshView();
+        _undo.Clear();
         IsDirty = false;
         OnPropertyChanged(nameof(ColumnCount));
         OnPropertyChanged(nameof(TotalRowCount));
@@ -464,7 +614,7 @@ public partial class MainViewModel : ViewModelBase
             await _document.SaveAsync(stream);
             _currentFile = file;
             FileName = file.Name;
-            IsDirty = false;
+            _undo.MarkSaved();
             StatusText = ViewState.IsActive
                 ? $"Saved {file.Name} (all rows, original order; filters and sorting only affect the view)"
                 : $"Saved {file.Name}";
@@ -475,9 +625,12 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
+    /// <summary>Counts document changes so <see cref="RecordStructural"/> can skip no-ops.</summary>
+    private long _changeCount;
+
     private void Touch()
     {
-        IsDirty = true;
+        _changeCount++;
         OnPropertyChanged(nameof(RowCount));
         OnPropertyChanged(nameof(TotalRowCount));
         OnPropertyChanged(nameof(RowSummary));

@@ -7,7 +7,7 @@ namespace MagicCSV.App.ViewModels;
 /// dynamically with bindings like "[0]", "[1]", ... The underlying list is shared
 /// with the <see cref="Core.CsvDocument"/>, so edits flow straight into the model.
 /// </summary>
-public sealed partial class RowViewModel(List<string> cells, Action onChanged) : ObservableObject
+public sealed partial class RowViewModel(List<string> cells, Action<RowViewModel, int, string, string> onCellChanged) : ObservableObject
 {
     public List<string> Cells { get; } = cells;
 
@@ -27,12 +27,23 @@ public sealed partial class RowViewModel(List<string> cells, Action onChanged) :
         get => column < Cells.Count ? Cells[column] : string.Empty;
         set
         {
+            value ??= string.Empty;
             if (column >= Cells.Count || Cells[column] == value)
                 return;
-            Cells[column] = value ?? string.Empty;
+            var old = Cells[column];
+            Cells[column] = value;
             OnPropertyChanged("Item[]");
-            onChanged();
+            onCellChanged(this, column, old, value);
         }
+    }
+
+    /// <summary>Sets a cell without reporting a change (used when undoing or redoing).</summary>
+    public void SetSilently(int column, string value)
+    {
+        if (column >= Cells.Count || Cells[column] == value)
+            return;
+        Cells[column] = value;
+        OnPropertyChanged("Item[]");
     }
 
     /// <summary>Raise after the column layout changes so bindings re-read their cell.</summary>
