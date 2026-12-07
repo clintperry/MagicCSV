@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MagicCSV.App/MagicCSV.App.csproj" />
+    <Project Path="src/MagicCSV.Core/MagicCSV.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MagicCSV.Core.Tests/MagicCSV.Core.Tests.csproj" />
+  </Folder>
+</Solution>
