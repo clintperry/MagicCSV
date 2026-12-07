@@ -55,8 +55,8 @@ public partial class MainWindow : Window
                 _vm.CurrentColumnIndex = Grid.CurrentColumn?.DisplayIndex ?? -1;
             UpdateFillHandle();
         };
-        Grid.BeginningEdit += (_, _) => { _isEditing = true; UpdateFillHandle(); };
-        Grid.CellEditEnded += (_, _) => { _isEditing = false; UpdateFillHandle(); };
+        Grid.BeginningEdit += (_, e) => { if (!e.Cancel) { _isEditing = true; _vm?.BeginCellEdit(); } UpdateFillHandle(); };
+        Grid.CellEditEnded += (_, _) => { _isEditing = false; _vm?.EndCellEdit(); UpdateFillHandle(); };
         Grid.PreparingCellForEdit += OnPreparingCellForEdit;
         Grid.LayoutUpdated += (_, _) => UpdateFillHandle();
         Grid.SelectionChanged += (_, _) => UpdateFillHandle();
@@ -67,6 +67,9 @@ public partial class MainWindow : Window
         // On the window rather than the grid: the grid's top-left corner isn't hit-testable,
         // so clicks there never reach the grid itself.
         AddHandler(PointerPressedEvent, OnGridPointerPressed, RoutingStrategies.Tunnel);
+
+        FormulaBar.KeyDown += OnFormulaBarKeyDown;
+        FormulaBar.LostFocus += (_, _) => CommitFormulaBar(refocusGrid: false);
 
         FillHandle.PointerPressed += OnFillHandlePressed;
         FillHandle.PointerMoved += OnFillHandleMoved;
@@ -91,6 +94,7 @@ public partial class MainWindow : Window
         if (_vm is not null)
         {
             _vm.ColumnsReset -= OnColumnsReset;
+            _vm.PropertyChanged -= OnViewModelPropertyChanged;
             _vm.ViewChanged -= OnViewChanged;
         }
 
@@ -99,6 +103,8 @@ public partial class MainWindow : Window
         if (_vm is not null)
         {
             _vm.ColumnsReset += OnColumnsReset;
+            _vm.PropertyChanged += OnViewModelPropertyChanged;
+            FormulaBar.Text = _vm.CurrentCellText;
             _vm.ViewChanged += OnViewChanged;
             RebuildColumns();
         }
@@ -170,10 +176,12 @@ public partial class MainWindow : Window
             int column = i;
             header.DropDownButton.Click += (_, _) => ShowColumnMenu(column, header.DropDownButton);
 
-            Grid.Columns.Add(new DataGridTextColumn
+            Grid.Columns.Add(new FormulaTextColumn
             {
                 Header = header,
+                // Editing uses the cell as typed (the formula); the cell shows its result.
                 Binding = new ReflectionBinding($"[{i}]") { Mode = BindingMode.TwoWay },
+                DisplayBinding = new ReflectionBinding($"Display[{i}]") { Mode = BindingMode.OneWay },
                 Width = sameShape ? oldWidths[i] : new DataGridLength(DefaultColumnWidth),
                 IsVisible = !sameShape || oldVisible[i],
             });
@@ -468,7 +476,7 @@ public partial class MainWindow : Window
     /// <summary>Every value for normal sized tables; for big ones, the longest few hundred (by characters).</summary>
     private IEnumerable<string> AutoFitCandidates(int column)
     {
-        var values = _vm!.Rows.Select(r => r[column]);
+        var values = _vm!.Rows.Select(r => r.Display[column]);
         return _vm.Rows.Count <= 5000
             ? values
             : values.OrderByDescending(v => v.Length).Take(300);
@@ -726,12 +734,12 @@ public partial class MainWindow : Window
         else if (command && e.Key == Key.C && Clipboard is { } copyTo)
         {
             e.Handled = true;
-            await copyTo.SetTextAsync(_vm.GetCell(row, col));
+            await copyTo.SetTextAsync(_vm.CopyCell(row, col));
         }
         else if (command && e.Key == Key.X && Clipboard is { } cutTo)
         {
             e.Handled = true;
-            await cutTo.SetTextAsync(_vm.GetCell(row, col));
+            await cutTo.SetTextAsync(_vm.CopyCell(row, col));
             _vm.SetCell(row, col, string.Empty);
         }
         else if (command && e.Key == Key.V && Clipboard is { } pasteFrom)
@@ -767,6 +775,39 @@ public partial class MainWindow : Window
             box.Text = text;
             box.CaretIndex = text.Length;
         });
+    }
+
+    // ----- Formula bar -----
+
+    private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        // Show the current cell's contents unless the user is typing in the bar.
+        if (e.PropertyName == nameof(MainViewModel.CurrentCellText) && !FormulaBar.IsKeyboardFocusWithin)
+            FormulaBar.Text = _vm?.CurrentCellText;
+    }
+
+    private void OnFormulaBarKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            CommitFormulaBar(refocusGrid: true);
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            FormulaBar.Text = _vm?.CurrentCellText;
+            Grid.Focus();
+        }
+    }
+
+    private void CommitFormulaBar(bool refocusGrid)
+    {
+        if (_vm is null) return;
+        if (FormulaBar.Text != _vm.CurrentCellText)
+            _vm.CommitFormulaBar(FormulaBar.Text);
+        FormulaBar.Text = _vm.CurrentCellText;
+        if (refocusGrid) Grid.Focus();
     }
 
     private void OnExitClick(object? sender, RoutedEventArgs e) => Close();

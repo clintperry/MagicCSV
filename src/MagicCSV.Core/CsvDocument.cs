@@ -1,4 +1,5 @@
 using System.Text;
+using MagicCSV.Core.Formulas;
 
 namespace MagicCSV.Core;
 
@@ -58,30 +59,56 @@ public sealed class CsvDocument
         return FromText(text, options);
     }
 
-    public string ToText()
+    /// <summary>
+    /// The file's text. Cells hold what the user typed, so formulas are written as formulas
+    /// unless <paramref name="formulaValues"/> is given: then each formula cell is written as its result.
+    /// </summary>
+    public string ToText(FormulaEngine? formulaValues = null)
     {
-        IEnumerable<IReadOnlyList<string>> records = Options.HasHeader ? [Headers, .. Rows] : Rows;
+        IEnumerable<IReadOnlyList<string>> rows = Rows;
+        if (formulaValues is not null)
+        {
+            formulaValues.Invalidate();
+            rows = Rows.Select((row, r) => (IReadOnlyList<string>)row
+                .Select((cell, c) => formulaValues.IsFormula(cell) ? formulaValues.GetDisplayText(r, c) : cell)
+                .ToList());
+        }
+        IEnumerable<IReadOnlyList<string>> records = Options.HasHeader ? [Headers, .. rows] : rows;
         return CsvWriter.Write(records, Options);
     }
 
-    public async Task SaveAsync(Stream stream, CancellationToken ct = default)
+    public async Task SaveAsync(Stream stream, CancellationToken ct = default) => await SaveAsync(stream, null, ct);
+
+    /// <summary>Writes the file; see <see cref="ToText"/> for how formulas are written.</summary>
+    public async Task SaveAsync(Stream stream, FormulaEngine? formulaValues, CancellationToken ct = default)
     {
         await using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        await writer.WriteAsync(ToText().AsMemory(), ct);
+        await writer.WriteAsync(ToText(formulaValues).AsMemory(), ct);
     }
+
+    // Inserting or deleting rows and columns adjusts the references in formulas, like Excel.
+    // Adding at the very end (e.g. growing the sheet for a paste) moves nothing.
 
     public void InsertRow(int index)
     {
+        bool inside = index < Rows.Count;
         Rows.Insert(index, Enumerable.Repeat(string.Empty, ColumnCount).ToList());
+        if (inside) ShiftFormulas(ReferenceAxis.Row, index, 1);
     }
 
-    public void RemoveRow(int index) => Rows.RemoveAt(index);
+    public void RemoveRow(int index)
+    {
+        Rows.RemoveAt(index);
+        ShiftFormulas(ReferenceAxis.Row, index, -1);
+    }
 
     public void InsertColumn(int index, string? header = null)
     {
+        bool inside = index < ColumnCount;
         Headers.Insert(index, header ?? ColumnName(index));
         foreach (var row in Rows)
             row.Insert(index, string.Empty);
+        if (inside) ShiftFormulas(ReferenceAxis.Column, index, 1);
     }
 
     public void RemoveColumn(int index)
@@ -89,6 +116,20 @@ public sealed class CsvDocument
         Headers.RemoveAt(index);
         foreach (var row in Rows)
             row.RemoveAt(index);
+        ShiftFormulas(ReferenceAxis.Column, index, -1);
+    }
+
+    /// <summary>Rewrites references in every formula cell after rows or columns were inserted (count &gt; 0) or removed.</summary>
+    public void ShiftFormulas(ReferenceAxis axis, int index, int count)
+    {
+        foreach (var row in Rows)
+        {
+            for (int c = 0; c < row.Count; c++)
+            {
+                if (FormulaEngine.LooksLikeFormula(row[c]))
+                    row[c] = FormulaReferences.Shift(row[c], axis, index, count);
+            }
+        }
     }
 
     /// <summary>

@@ -16,6 +16,9 @@ public sealed record AppSettings
     public string FontFamily { get; init; } = DefaultFontFamily;
     public double FontSize { get; init; } = DefaultFontSize;
 
+    /// <summary>Save formula cells as formulas (true) or as their results (false, the default, like Excel's CSV export).</summary>
+    public bool SaveFormulas { get; init; }
+
     /// <summary>Row height that comfortably fits one line of text at <see cref="FontSize"/>.</summary>
     [JsonIgnore]
     public double RowHeight => Math.Round(FontSize * 1.5 + 4);

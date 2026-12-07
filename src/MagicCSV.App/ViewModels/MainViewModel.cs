@@ -1,9 +1,11 @@
 using System.Collections.ObjectModel;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MagicCSV.App.Services;
 using MagicCSV.Core;
+using MagicCSV.Core.Formulas;
 
 namespace MagicCSV.App.ViewModels;
 
@@ -17,6 +19,18 @@ public partial class MainViewModel : ViewModelBase
     private readonly List<RowViewModel> _allRows = [];
 
     private readonly UndoStack _undo = new(limit: 200);
+
+    /// <summary>Evaluates formula cells (text starting with '=') for display. Rebuilt with each new document.</summary>
+    private FormulaEngine _formulas = null!;
+
+    /// <summary>True once the document has (or may have) a formula; until then edits only refresh their own row.</summary>
+    private bool _hasFormulas;
+    private bool _displayRefreshPosted;
+
+    /// <summary>What MagicCSV last put on the clipboard, so pasting it back can restore formulas instead of their results.</summary>
+    private CopiedBlock? _copied;
+
+    private sealed record CopiedBlock(string Text, string[][] Raw, int SourceRow, int Column);
 
     /// <summary>Cell changes collected while a multi-cell operation (fill, paste) runs; null otherwise.</summary>
     private List<CellChange>? _batch;
@@ -115,6 +129,7 @@ public partial class MainViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanUndo))]
     private void Undo()
     {
+        EndCellEdit();
         var description = _undo.UndoDescription;
         if (_undo.Undo()) StatusText = $"Undid {description}";
     }
@@ -122,6 +137,7 @@ public partial class MainViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanRedo))]
     private void Redo()
     {
+        EndCellEdit();
         var description = _undo.RedoDescription;
         if (_undo.Redo()) StatusText = $"Redid {description}";
     }
@@ -129,7 +145,10 @@ public partial class MainViewModel : ViewModelBase
     /// <summary>Called by every row when a cell value changes through its indexer.</summary>
     private void OnCellChanged(RowViewModel row, int column, string oldValue, string newValue)
     {
+        if (FormulaEngine.LooksLikeFormula(newValue)) _hasFormulas = true;
         Touch();
+        if (_batch is null && FormulaEngine.LooksLikeFormula(newValue) && !_formulas.TryParse(newValue, out _, out var error))
+            StatusText = $"Not a valid formula ({error}), so it is kept as text.";
         var change = new CellChange(row.SourceIndex, column, oldValue, newValue);
         if (_batch is not null)
             _batch.Add(change);
@@ -137,9 +156,44 @@ public partial class MainViewModel : ViewModelBase
             PushCellChanges("Edit", [change]);
     }
 
+    /// <summary>True between <see cref="BeginCellEdit"/> and <see cref="EndCellEdit"/>.</summary>
+    private bool _inCellEdit;
+
+    /// <summary>
+    /// Called when in-cell editing starts. The grid writes the cell on every keystroke; those writes are
+    /// collected and turned into one undo step when editing ends (none at all if Esc put the text back).
+    /// </summary>
+    public void BeginCellEdit()
+    {
+        if (_batch is not null) return;
+        _batch = [];
+        _inCellEdit = true;
+    }
+
+    public void EndCellEdit()
+    {
+        if (!_inCellEdit) return;
+        var changes = _batch ?? [];
+        _batch = null;
+        _inCellEdit = false;
+
+        var merged = changes
+            .GroupBy(c => (c.SourceRow, c.Column))
+            .Select(g => g.First() with { NewValue = g.Last().NewValue })
+            .Where(c => c.OldValue != c.NewValue)
+            .ToList();
+        if (merged.Count == 0) return;
+        PushCellChanges("Edit", merged);
+
+        var value = merged[^1].NewValue;
+        if (FormulaEngine.LooksLikeFormula(value) && !_formulas.TryParse(value, out _, out var error))
+            StatusText = $"Not a valid formula ({error}), so it is kept as text.";
+    }
+
     /// <summary>Runs a multi-cell change (fill, paste, …) so it undoes as one step.</summary>
     private void RecordCells(string description, Action change)
     {
+        EndCellEdit(); // a grid edit that never reported its end must not swallow this change
         if (_batch is not null) { change(); return; } // already inside a batch
         _batch = [];
         try { change(); }
@@ -162,6 +216,8 @@ public partial class MainViewModel : ViewModelBase
     {
         if (sourceRow >= 0 && sourceRow < _allRows.Count)
             _allRows[sourceRow].SetSilently(column, value);
+        if (FormulaEngine.LooksLikeFormula(value)) _hasFormulas = true;
+        FormulasChanged();
         OnPropertyChanged(nameof(RowSummary));
     }
 
@@ -171,6 +227,7 @@ public partial class MainViewModel : ViewModelBase
     /// </summary>
     private void RecordStructural(string description, Action change)
     {
+        EndCellEdit();
         var snapshot = DocumentSnapshot.Capture(_document);
         var view = ViewState.Clone();
         long before = _changeCount;
@@ -200,7 +257,9 @@ public partial class MainViewModel : ViewModelBase
 
         _allRows.Clear();
         foreach (var cells in _document.Rows)
-            _allRows.Add(new RowViewModel(cells, OnCellChanged) { SourceIndex = _allRows.Count });
+            _allRows.Add(new RowViewModel(cells, OnCellChanged, DisplayText) { SourceIndex = _allRows.Count });
+        _hasFormulas = ScanForFormulas();
+        _formulas.Invalidate();
 
         ColumnsReset?.Invoke(this, EventArgs.Empty);
         RefreshView();
@@ -329,7 +388,7 @@ public partial class MainViewModel : ViewModelBase
             return;
         }
 
-        var order = ViewState.SortedOrder(_document.Rows);
+        var order = ViewState.SortedOrder(DisplayRows());
         _document.ReorderRows(order);
         var reordered = order.Select(i => _allRows[i]).ToList();
         _allRows.Clear();
@@ -358,7 +417,7 @@ public partial class MainViewModel : ViewModelBase
     /// <summary>Values to offer in a column's filter dropdown, plus which of them are currently shown.</summary>
     public (IReadOnlyList<string> Values, IReadOnlySet<string>? Allowed) GetFilterValues(int column)
     {
-        var values = ViewState.DistinctValues(_document.Rows, column);
+        var values = ViewState.DistinctValues(DisplayRows(), column);
         IReadOnlySet<string>? allowed = ViewState.Filters.TryGetValue(column, out var set) ? set : null;
         return (values, allowed);
     }
@@ -375,7 +434,7 @@ public partial class MainViewModel : ViewModelBase
     /// <summary>Rebuilds <see cref="Rows"/> from the document using the current filters and sort.</summary>
     public void RefreshView()
     {
-        var order = ViewState.Apply(_document.Rows);
+        var order = ViewState.Apply(DisplayRows());
         Rows = new ObservableCollection<RowViewModel>(order.Select(i => _allRows[i]));
         SelectedRowIndex = Rows.Count > 0 ? 0 : -1;
         OnPropertyChanged(nameof(RowCount));
@@ -404,6 +463,26 @@ public partial class MainViewModel : ViewModelBase
 
         var seed = Rows[row][column];
         int filled = 0;
+        if (_formulas.IsFormula(seed))
+        {
+            // Formulas fill like Excel: relative references move with each cell, whatever the mode.
+            int seedSource = Rows[row].SourceIndex;
+            if (targetRow != row)
+            {
+                int dir = Math.Sign(targetRow - row);
+                for (int r = row + dir; r != targetRow + dir; r += dir, filled++)
+                    Rows[r][column] = FormulaReferences.Offset(seed, Rows[r].SourceIndex - seedSource, 0);
+            }
+            else if (targetColumn != column)
+            {
+                int dir = Math.Sign(targetColumn - column);
+                for (int c = column + dir; c != targetColumn + dir; c += dir, filled++)
+                    Rows[row][c] = FormulaReferences.Offset(seed, 0, c - column);
+            }
+            if (filled > 0)
+                StatusText = $"Filled the formula into {filled} cell{(filled == 1 ? "" : "s")}";
+            return filled;
+        }
         if (targetRow != row)
         {
             int dir = Math.Sign(targetRow - row);
@@ -561,9 +640,11 @@ public partial class MainViewModel : ViewModelBase
     {
         var cols = columns.Where(c => c >= 0 && c < Columns.Count).ToList();
         var options = new CsvOptions { Delimiter = '\t', NewLine = Environment.NewLine };
-        var records = viewRows.Where(r => r >= 0 && r < Rows.Count)
-            .Select(r => (IReadOnlyList<string>)cols.Select(c => Rows[r][c]).ToList());
-        return CsvWriter.Write(records, options);
+        var rows = viewRows.Where(r => r >= 0 && r < Rows.Count).ToList();
+        var records = rows.Select(r => (IReadOnlyList<string>)cols.Select(c => Rows[r].Display[c]).ToList()).ToList();
+        var text = CsvWriter.Write(records, options);
+        RememberCopy(text, rows, cols);
+        return text;
     }
 
     // ----- Clipboard -----
@@ -578,6 +659,15 @@ public partial class MainViewModel : ViewModelBase
 
         var block = CsvParser.Parse(text.TrimEnd('\r', '\n'), new CsvOptions { Delimiter = '\t', HasHeader = false });
         if (block.Count == 0) return;
+
+        // Pasting what we copied: paste the cells as typed (formulas, with references moved
+        // to the new position) rather than the results that went on the clipboard.
+        if (_copied is { } copied && copied.Text.TrimEnd('\r', '\n') == text.TrimEnd('\r', '\n'))
+        {
+            int targetSource = startRow < Rows.Count ? Rows[startRow].SourceIndex : _allRows.Count + (startRow - Rows.Count);
+            int dRow = targetSource - copied.SourceRow, dCol = startColumn - copied.Column;
+            block = copied.Raw.Select(r => r.Select(v => _formulas.IsFormula(v) ? FormulaReferences.Offset(v, dRow, dCol) : v).ToArray()).ToList();
+        }
 
         // Growing the sheet is a structural change; otherwise only cells change.
         bool grows = startColumn + block.Max(r => r.Length) > _document.ColumnCount || startRow + block.Count > Rows.Count;
@@ -623,6 +713,28 @@ public partial class MainViewModel : ViewModelBase
     public string GetCell(int row, int column) =>
         row >= 0 && row < Rows.Count ? Rows[row][column] : string.Empty;
 
+    /// <summary>
+    /// Text to put on the clipboard for one cell: what the cell shows (a formula's result), like
+    /// Excel does for other apps. Pasting it back into MagicCSV restores the formula.
+    /// </summary>
+    public string CopyCell(int row, int column)
+    {
+        if (!IsCell(row, column)) return string.Empty;
+        var text = Rows[row].Display[column];
+        RememberCopy(text, [row], [column]);
+        return text;
+    }
+
+    private void RememberCopy(string text, IReadOnlyList<int> rows, IReadOnlyList<int> columns)
+    {
+        if (rows.Count == 0 || columns.Count == 0) { _copied = null; return; }
+        var raw = rows.Select(r => columns.Select(c => Rows[r][c]).ToArray()).ToArray();
+        // Only worth remembering when there is a formula to restore.
+        _copied = raw.Any(r => r.Any(FormulaEngine.LooksLikeFormula))
+            ? new CopiedBlock(text, raw, Rows[rows[0]].SourceIndex, columns[0])
+            : null;
+    }
+
     public void SetCell(int row, int column, string value)
     {
         if (row >= 0 && row < Rows.Count) Rows[row][column] = value;
@@ -644,7 +756,7 @@ public partial class MainViewModel : ViewModelBase
             : _allRows.Count;
 
         _document.InsertRow(source);
-        var row = new RowViewModel(_document.Rows[source], OnCellChanged);
+        var row = new RowViewModel(_document.Rows[source], OnCellChanged, DisplayText);
         _allRows.Insert(source, row);
         Rows.Insert(index, row);
         Renumber(source);
@@ -680,13 +792,18 @@ public partial class MainViewModel : ViewModelBase
     {
         _document = doc;
         _currentFile = file;
+        _formulas = new FormulaEngine(doc);
+        _batch = null;
+        _inCellEdit = false;
+        _copied = null;
+        _hasFormulas = ScanForFormulas();
 
         Columns.Clear();
         foreach (var h in doc.Headers) Columns.Add(h);
 
         _allRows.Clear();
         foreach (var cells in doc.Rows)
-            _allRows.Add(new RowViewModel(cells, OnCellChanged) { SourceIndex = _allRows.Count });
+            _allRows.Add(new RowViewModel(cells, OnCellChanged, DisplayText) { SourceIndex = _allRows.Count });
 
         ViewState.Clear();
         FileName = file?.Name ?? "Untitled.csv";
@@ -705,13 +822,16 @@ public partial class MainViewModel : ViewModelBase
         {
             await using var stream = await file.OpenWriteAsync();
             stream.SetLength(0);
-            await _document.SaveAsync(stream);
+            bool asValues = !SaveFormulas && _hasFormulas && ScanForFormulas(parsedOnly: true);
+            await _document.SaveAsync(stream, asValues ? _formulas : null);
             _currentFile = file;
             FileName = file.Name;
             _undo.MarkSaved();
             StatusText = ViewState.IsActive
                 ? $"Saved {file.Name} (all rows, original order; filters and sorting only affect the view)"
                 : $"Saved {file.Name}";
+            if (asValues)
+                StatusText += ". Formulas were saved as their results; turn on File > Save Formulas in File to keep them.";
         }
         catch (Exception ex)
         {
@@ -725,8 +845,118 @@ public partial class MainViewModel : ViewModelBase
     private void Touch()
     {
         _changeCount++;
+        FormulasChanged();
         OnPropertyChanged(nameof(RowCount));
         OnPropertyChanged(nameof(TotalRowCount));
         OnPropertyChanged(nameof(RowSummary));
+    }
+
+    // ----- Formulas -----
+
+    /// <summary>What a cell shows: the result of its formula, or its text.</summary>
+    private string DisplayText(int sourceRow, int column) => _formulas.GetDisplayText(sourceRow, column);
+
+    /// <summary>
+    /// Every row as displayed (formula results instead of formulas), for sorting and filtering.
+    /// Without formulas this is just the document's rows.
+    /// </summary>
+    private IReadOnlyList<IReadOnlyList<string>> DisplayRows()
+    {
+        if (!_hasFormulas) return _document.Rows;
+        return _document.Rows.Select((row, r) => (IReadOnlyList<string>)row
+            .Select((cell, c) => FormulaEngine.LooksLikeFormula(cell) ? _formulas.GetDisplayText(r, c) : cell)
+            .ToList()).ToList();
+    }
+
+    private bool ScanForFormulas(bool parsedOnly = false) =>
+        _document.Rows.Any(row => row.Any(cell => parsedOnly ? _formulas.IsFormula(cell) : FormulaEngine.LooksLikeFormula(cell)));
+
+    /// <summary>
+    /// Called after any change. Cached results are dropped at once; visible cells are told to
+    /// re-read their values once the current operation finishes, so a 10,000-cell paste refreshes once.
+    /// </summary>
+    private void FormulasChanged()
+    {
+        _formulas?.Invalidate();
+        UpdateFormulaBar();
+        if (!_hasFormulas || _displayRefreshPosted) return;
+        _displayRefreshPosted = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _displayRefreshPosted = false;
+            foreach (var row in _allRows) row.Display.Refresh();
+        }, DispatcherPriority.Background);
+    }
+
+    /// <summary>
+    /// When on, saving writes formulas as typed (=LEFT(A1,3)); when off (the default), each formula
+    /// cell is saved as its result, which is what other programs reading the CSV expect.
+    /// </summary>
+    public bool SaveFormulas
+    {
+        get => DisplaySettings.Current.SaveFormulas;
+        set
+        {
+            if (value == SaveFormulas) return;
+            DisplaySettings.Apply(DisplaySettings.Current with { SaveFormulas = value });
+            OnPropertyChanged();
+            StatusText = value
+                ? "Formulas will be saved as formulas (e.g. =LEFT(A1,3))."
+                : "Formulas will be saved as their results.";
+        }
+    }
+
+    /// <summary>Replaces every formula with its current result (one undo step).</summary>
+    [RelayCommand]
+    private void ConvertFormulasToValues()
+    {
+        var changes = new List<(RowViewModel Row, int Column, string Value)>();
+        foreach (var row in _allRows)
+            for (int c = 0; c < row.Cells.Count; c++)
+                if (_formulas.IsFormula(row.Cells[c]))
+                    changes.Add((row, c, _formulas.GetDisplayText(row.SourceIndex, c)));
+
+        if (changes.Count == 0)
+        {
+            StatusText = "There are no formulas to convert.";
+            return;
+        }
+        RecordCells("Convert Formulas to Values", () =>
+        {
+            foreach (var (row, column, value) in changes) row[column] = value;
+        });
+        StatusText = $"Converted {changes.Count} formula{(changes.Count == 1 ? "" : "s")} to values";
+    }
+
+    // ----- Formula bar -----
+
+    /// <summary>Address of the current cell, e.g. "B3" (column letter and file row number).</summary>
+    [ObservableProperty]
+    public partial string CurrentCellName { get; private set; } = string.Empty;
+
+    /// <summary>The current cell as typed: the formula itself for a formula cell.</summary>
+    [ObservableProperty]
+    public partial string CurrentCellText { get; private set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool HasCurrentCell { get; private set; }
+
+    partial void OnSelectedRowIndexChanged(int value) => UpdateFormulaBar();
+    partial void OnCurrentColumnIndexChanged(int value) => UpdateFormulaBar();
+
+    private void UpdateFormulaBar()
+    {
+        int row = SelectedRowIndex, column = CurrentColumnIndex;
+        HasCurrentCell = IsCell(row, column);
+        CurrentCellName = HasCurrentCell ? $"{CsvDocument.ColumnName(column)}{Rows[row].SourceIndex + 1}" : string.Empty;
+        CurrentCellText = HasCurrentCell ? Rows[row][column] : string.Empty;
+    }
+
+    /// <summary>Stores text typed in the formula bar into the current cell.</summary>
+    public void CommitFormulaBar(string? text)
+    {
+        if (!IsCell(SelectedRowIndex, CurrentColumnIndex)) return;
+        SetCell(SelectedRowIndex, CurrentColumnIndex, text ?? string.Empty);
+        UpdateFormulaBar();
     }
 }

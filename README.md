@@ -7,7 +7,7 @@ A cross-platform CSV editor with an Excel-like editing experience, built with .N
 | Project | Purpose |
 | --- | --- |
 | `src/MagicCSV.App` | Avalonia desktop app (MVVM with CommunityToolkit.Mvvm, Avalonia DataGrid) |
-| `src/MagicCSV.Core` | UI-free CSV model: RFC 4180 parser, writer, delimiter detection, editable `CsvDocument`, fill series, text to columns, filter/sort state, undo stack, settings |
+| `src/MagicCSV.Core` | UI-free CSV model: RFC 4180 parser, writer, delimiter detection, editable `CsvDocument`, fill series, text to columns, filter/sort state, undo stack, settings, and the formula engine (`Formulas/`) |
 | `tests/MagicCSV.Core.Tests` | xUnit v3 tests for the core library |
 
 ## Getting started
@@ -43,5 +43,21 @@ dotnet run --project src/MagicCSV.App
 - **Sort and filter**: every column header has a dropdown with Sort A to Z / Z to A and a searchable checklist of the column's values. Sorting and filtering only change the view: saving always writes every row in the original order. Use Data > Apply Sort to File to reorder the rows permanently.
 - **Text to Columns** (Data menu): split a column by delimiters (tab, semicolon, comma, space, other; optional text qualifier and "treat consecutive delimiters as one") or at fixed character positions, with a live preview. New columns are inserted to the right, so nothing is overwritten.
 - **Display font** (View > Font…): choose the grid font family and size. Defaults to a compact 12px Inter, and the choice is saved to `settings.json` in the user's app-data folder (`%APPDATA%\MagicCSV` on Windows).
+
+## Formulas
+
+Type `=` in a cell to write an Excel-style formula. The cell shows the result; F2, double-click or the **formula bar** (above the grid, with the current cell's address such as `B3`) shows and edits the formula itself.
+
+- **References**: `A1`, `$A$1`, ranges `A1:C10` and whole columns `B:B`. Columns are lettered A, B, C… from the left whatever their header text, and row 1 is the first data row (the row numbers on the left), so the header row is never part of a formula.
+- **Operators**: `&` (join text), `+ - * / ^ %`, and comparisons `= <> < > <= >=`.
+- **Text functions**: `LEFT`, `RIGHT`, `MID`, `LEN`, `FIND`, `SEARCH` (with `?` `*` `~` wildcards), `SUBSTITUTE`, `REPLACE`, `TRIM`, `CLEAN`, `UPPER`, `LOWER`, `PROPER`, `CONCAT`, `CONCATENATE`, `TEXTJOIN`, `TEXTBEFORE`, `TEXTAFTER`, `REPT`, `EXACT`, `TEXT`, `FIXED`, `VALUE`, `NUMBERVALUE`, `CHAR`, `CODE`, `UNICHAR`, `UNICODE`, `T`, `REGEXTEST`, `REGEXEXTRACT`, `REGEXREPLACE`.
+- **Helpers for text logic**: `IF`, `IFS`, `SWITCH`, `IFERROR`, `IFNA`, `AND`, `OR`, `NOT`, `ISBLANK`, `ISNUMBER`, `ISTEXT`, `ISERROR`, `ISNA`, `ROW`, `COLUMN`, plus `SUM`, `COUNT`, `COUNTA`, `MIN`, `MAX`, `AVERAGE`, `ROUND`, `INT`, `MOD`, `ABS`.
+- Examples: `=PROPER(TRIM(A1))`, `=TEXTBEFORE(B1,"@")`, `=LEFT(B1,FIND("@",B1)-1)`, `=SUBSTITUTE(C1,"-","")`, `=TEXTJOIN(", ",TRUE,A1:D1)`, `=IF(ISNUMBER(SEARCH("test",B1)),"yes","no")`.
+- Errors look like Excel's (`#VALUE!`, `#NAME?`, `#REF!`, `#N/A`, `#DIV/0!`); formulas that refer to each other in a loop show `#CIRCULAR!`. Text that starts with `=` but isn't a valid formula (e.g. `=== Notes ===`) is kept as plain text, and the status bar says why.
+- The fill handle and copy/paste move relative references like Excel (`=LEFT(A1,3)` filled down becomes `=LEFT(A2,3)`, …; `$` parts stay put). Inserting or deleting rows and columns updates references, and a reference to a deleted cell becomes `#REF!`.
+- Sorting, filtering, auto-fit and copying use the displayed results. Copying puts results on the clipboard for other apps; pasting them back into MagicCSV restores the formulas.
+- Numbers in formulas and cells use `.` as the decimal point.
+
+**Saving.** A CSV file can't tell a formula from text, and other programs reading it expect values, so by default each formula cell is **saved as its result** (like Excel's "Save as CSV"); the formulas stay in the open document until you close it. Turn on **File > Save Formulas in File** to write the formulas themselves (`=LEFT(A1,3)`) instead, so they come back when you reopen the file in MagicCSV. **Data > Convert Formulas to Values** replaces every formula with its result in the sheet (undoable).
 
 Opening a file auto-detects comma, semicolon, tab or pipe delimiters, and saving keeps the detected delimiter.
