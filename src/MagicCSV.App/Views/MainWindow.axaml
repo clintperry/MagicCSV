@@ -26,6 +26,9 @@
                 <MenuItem Header="E_xit" Click="OnExitClick" />
             </MenuItem>
             <MenuItem Header="_Edit">
+                <MenuItem x:Name="UndoMenuItem" Header="{Binding UndoHeader}" Command="{Binding UndoCommand}" />
+                <MenuItem x:Name="RedoMenuItem" Header="{Binding RedoHeader}" Command="{Binding RedoCommand}" />
+                <Separator />
                 <MenuItem Header="Insert Row _Above" Command="{Binding InsertRowAboveCommand}" />
                 <MenuItem x:Name="InsertRowBelowMenuItem" Header="Insert Row _Below" Command="{Binding InsertRowBelowCommand}" />
                 <MenuItem Header="_Delete Row" Command="{Binding DeleteRowCommand}" />
@@ -34,6 +37,23 @@
                 <MenuItem Header="Insert Column _Right" Command="{Binding InsertColumnRightCommand}" />
                 <MenuItem Header="Delete _Column" Command="{Binding DeleteColumnCommand}" />
             </MenuItem>
+            <MenuItem Header="_Data">
+                <MenuItem Header="Sort _A to Z" Command="{Binding SortAscendingCommand}" />
+                <MenuItem Header="Sort _Z to A" Command="{Binding SortDescendingCommand}" />
+                <MenuItem Header="C_lear Sort" Command="{Binding ClearSortCommand}" IsEnabled="{Binding HasSort}" />
+                <MenuItem Header="Apply Sort to _File" Command="{Binding ApplySortToFileCommand}" IsEnabled="{Binding HasSort}"
+                          ToolTip.Tip="Reorder the rows in the file to match the current sort. Sorting is otherwise view-only." />
+                <Separator />
+                <MenuItem Header="Clear All _Filters" Command="{Binding ClearAllFiltersCommand}" IsEnabled="{Binding HasFilters}" />
+                <Separator />
+                <MenuItem x:Name="TextToColumnsMenuItem" Header="_Text to Columns…" Click="OnTextToColumnsClick" />
+            </MenuItem>
+            <MenuItem Header="_View">
+                <MenuItem Header="_Font…" Click="OnFontClick" />
+                <Separator />
+                <MenuItem Header="AutoFit _Column Width" Click="OnAutoFitColumnClick" />
+                <MenuItem Header="AutoFit _All Columns" Click="OnAutoFitAllClick" />
+            </MenuItem>
         </Menu>
 
         <Border DockPanel.Dock="Bottom" Padding="8,4"
@@ -41,13 +61,14 @@
             <Grid ColumnDefinitions="*,Auto,Auto">
                 <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center" />
                 <TextBlock Grid.Column="1" Margin="16,0" VerticalAlignment="Center">
-                    <Run Text="{Binding RowCount}" /><Run Text=" rows × " /><Run Text="{Binding ColumnCount}" /><Run Text=" columns" />
+                    <Run Text="{Binding RowSummary}" /><Run Text=" × " /><Run Text="{Binding ColumnCount}" /><Run Text=" columns" />
                 </TextBlock>
                 <TextBlock Grid.Column="2" Text="{Binding DelimiterName}" VerticalAlignment="Center" />
             </Grid>
         </Border>
 
         <!-- Columns are generated in code-behind because CSV files have a dynamic shape. -->
+        <Panel>
         <DataGrid x:Name="Grid"
                   ItemsSource="{Binding Rows}"
                   SelectedIndex="{Binding SelectedRowIndex, Mode=TwoWay}"
@@ -59,6 +80,20 @@
                   GridLinesVisibility="All"
                   HeadersVisibility="All"
                   RowHeaderWidth="48"
+                  RowHeight="22"
+                  ColumnHeaderHeight="26"
                   IsReadOnly="False" />
+
+            <!-- Fill handle overlay: the small square at the current cell's bottom-right corner. -->
+            <Canvas x:Name="Overlay" ClipToBounds="True">
+                <Rectangle x:Name="FillPreview" IsVisible="False" IsHitTestVisible="False"
+                           StrokeThickness="1.5" StrokeDashArray="3,2"
+                           Stroke="{DynamicResource SystemControlForegroundBaseHighBrush}" />
+                <Border x:Name="FillHandle" IsVisible="False" Width="7" Height="7"
+                        Cursor="Cross" BorderThickness="1" BorderBrush="White"
+                        Background="{DynamicResource SystemControlHighlightAccentBrush}"
+                        ToolTip.Tip="Drag to fill (Ctrl: same value). Double-click to fill down (Ctrl: same value)." />
+            </Canvas>
+        </Panel>
     </DockPanel>
 </Window>

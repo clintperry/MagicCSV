@@ -1,0 +1,30 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="MagicCSV.App.Views.FontDialog"
+        Title="Display Font"
+        Width="420" SizeToContent="Height"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False">
+    <StackPanel Margin="16" Spacing="10">
+        <TextBlock Text="Font used for the grid. Saved for next time." Opacity="0.8" TextWrapping="Wrap" />
+        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="8">
+            <TextBlock Text="Font" VerticalAlignment="Center" />
+            <AutoCompleteBox x:Name="FamilyBox" Grid.Column="1" FilterMode="ContainsOrdinal" MinimumPrefixLength="0" />
+            <TextBlock Grid.Row="1" Text="Size" VerticalAlignment="Center" />
+            <NumericUpDown x:Name="SizeBox" Grid.Row="1" Grid.Column="1" Increment="1" FormatString="0.#"
+                           HorizontalAlignment="Left" Width="130" />
+        </Grid>
+        <Border BorderThickness="1" CornerRadius="3" Padding="10" Height="64"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}">
+            <TextBlock x:Name="Preview" Text="Item 1, 1234.56, The quick brown fox" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+        </Border>
+        <Grid ColumnDefinitions="*,Auto">
+            <Button x:Name="ResetButton" Content="Reset to default" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                <Button x:Name="OkButton" Content="OK" MinWidth="80" Classes="accent" IsDefault="True" HorizontalContentAlignment="Center" />
+                <Button x:Name="CancelButton" Content="Cancel" MinWidth="80" IsCancel="True" HorizontalContentAlignment="Center" />
+            </StackPanel>
+        </Grid>
+    </StackPanel>
+</Window>

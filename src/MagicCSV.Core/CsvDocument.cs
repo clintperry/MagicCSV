@@ -91,6 +91,20 @@ public sealed class CsvDocument
             row.RemoveAt(index);
     }
 
+    /// <summary>
+    /// Puts the rows in a new order: <paramref name="order"/>[i] is the current index of the row that
+    /// should end up at position i. Must be a permutation of all row indices.
+    /// </summary>
+    public void ReorderRows(IReadOnlyList<int> order)
+    {
+        if (order.Count != Rows.Count || order.Distinct().Count() != Rows.Count || order.Any(i => i < 0 || i >= Rows.Count))
+            throw new ArgumentException("Order must be a permutation of all row indices.", nameof(order));
+
+        var reordered = order.Select(i => Rows[i]).ToList();
+        Rows.Clear();
+        Rows.AddRange(reordered);
+    }
+
     /// <summary>Spreadsheet style column name: 0 → A, 25 → Z, 26 → AA.</summary>
     public static string ColumnName(int index)
     {
