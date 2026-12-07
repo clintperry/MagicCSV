@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>MagicCSV</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\magiccsv.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

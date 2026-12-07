@@ -59,11 +59,14 @@ public partial class MainWindow : Window
         Grid.CellEditEnded += (_, _) => { _isEditing = false; UpdateFillHandle(); };
         Grid.PreparingCellForEdit += OnPreparingCellForEdit;
         Grid.LayoutUpdated += (_, _) => UpdateFillHandle();
+        Grid.SelectionChanged += (_, _) => UpdateFillHandle();
 
         // Tunnel so we see keys and clicks before the grid's own handlers.
         Grid.AddHandler(KeyDownEvent, OnGridKeyDown, RoutingStrategies.Tunnel);
         Grid.AddHandler(TextInputEvent, OnGridTextInput, RoutingStrategies.Tunnel);
-        Grid.AddHandler(PointerPressedEvent, OnGridPointerPressed, RoutingStrategies.Tunnel);
+        // On the window rather than the grid: the grid's top-left corner isn't hit-testable,
+        // so clicks there never reach the grid itself.
+        AddHandler(PointerPressedEvent, OnGridPointerPressed, RoutingStrategies.Tunnel);
 
         FillHandle.PointerPressed += OnFillHandlePressed;
         FillHandle.PointerMoved += OnFillHandleMoved;
@@ -157,6 +160,8 @@ public partial class MainWindow : Window
 
         int current = Grid.CurrentColumn?.DisplayIndex ?? 0;
         var oldWidths = Grid.Columns.Select(c => c.Width).ToList();
+        var oldVisible = Grid.Columns.Select(c => c.IsVisible).ToList();
+        bool sameShape = oldWidths.Count == _vm.Columns.Count;
         Grid.Columns.Clear();
 
         for (int i = 0; i < _vm.Columns.Count; i++)
@@ -169,7 +174,8 @@ public partial class MainWindow : Window
             {
                 Header = header,
                 Binding = new ReflectionBinding($"[{i}]") { Mode = BindingMode.TwoWay },
-                Width = i < oldWidths.Count && oldWidths.Count == _vm.Columns.Count ? oldWidths[i] : new DataGridLength(DefaultColumnWidth),
+                Width = sameShape ? oldWidths[i] : new DataGridLength(DefaultColumnWidth),
+                IsVisible = !sameShape || oldVisible[i],
             });
         }
         UpdateHeaderStates();
@@ -207,33 +213,61 @@ public partial class MainWindow : Window
 
     // ----- Auto-fit -----
 
+    /// <summary>True when every row (and so every cell) is selected, e.g. after clicking the corner or Ctrl+A.</summary>
+    private bool AllSelected => _vm is { Rows.Count: > 0 } && Grid.SelectedItems.Count == _vm.Rows.Count;
+
     /// <summary>
-    /// Double-clicking a column header divider auto-fits the column to its left, like Excel.
-    /// Double-clicking the top-left corner auto-fits every column.
+    /// Handles clicks on the grid's chrome before the grid does:
+    /// clicking the top-left corner selects all cells; double-clicking a column header divider
+    /// auto-fits that column (or every column when all cells are selected), like Excel;
+    /// right-clicking a column or row header opens its context menu.
     /// </summary>
     private void OnGridPointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (e.ClickCount != 2 || !e.GetCurrentPoint(Grid).Properties.IsLeftButtonPressed)
+        if (_vm is null) return;
+        var point = e.GetCurrentPoint(Grid);
+        var inGrid = point.Position;
+        var source = e.Source as Visual;
+
+        if (point.Properties.IsRightButtonPressed)
+        {
+            if (source?.FindAncestorOfType<DataGridColumnHeader>(includeSelf: true) is { Content: ColumnHeaderView view } columnHeader)
+            {
+                ShowColumnHeaderMenu(view.ColumnIndex, columnHeader);
+                e.Handled = true;
+            }
+            else if (source?.FindAncestorOfType<DataGridRowHeader>(includeSelf: true) is { } rowHeader &&
+                     rowHeader.FindAncestorOfType<DataGridRow>() is { } row)
+            {
+                ShowRowHeaderMenu(row.Index, rowHeader);
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (!point.Properties.IsLeftButtonPressed)
             return;
 
-        var inGrid = e.GetPosition(Grid);
-        if (inGrid.X < Grid.RowHeaderWidth && inGrid.Y < Grid.ColumnHeaderHeight)
+        if (inGrid.X >= 0 && inGrid.Y >= 0 && inGrid.X < Grid.RowHeaderWidth && inGrid.Y < Grid.ColumnHeaderHeight)
         {
-            AutoFitAllColumns();
+            SelectAllCells();
             e.Handled = true;
             return;
         }
 
-        var header = (e.Source as Visual)?.FindAncestorOfType<DataGridColumnHeader>(includeSelf: true);
-        if (header is null || _vm is null)
+        if (e.ClickCount != 2)
+            return;
+
+        var header = source?.FindAncestorOfType<DataGridColumnHeader>(includeSelf: true);
+        if (header is null)
             return;
 
         var pos = e.GetPosition(header);
         int? column = null;
-        if (header.Content is ColumnHeaderView view)
+        if (header.Content is ColumnHeaderView headerView)
         {
-            if (pos.X >= header.Bounds.Width - DividerHitWidth) column = view.ColumnIndex;
-            else if (pos.X <= DividerHitWidth && view.ColumnIndex > 0) column = view.ColumnIndex - 1;
+            if (pos.X >= header.Bounds.Width - DividerHitWidth) column = headerView.ColumnIndex;
+            else if (pos.X <= DividerHitWidth && headerView.ColumnIndex > 0) column = headerView.ColumnIndex - 1;
         }
         else if (pos.X <= DividerHitWidth && Grid.Columns.Count > 0)
         {
@@ -242,9 +276,162 @@ public partial class MainWindow : Window
 
         if (column is int c)
         {
-            AutoFitColumn(c);
+            if (AllSelected) AutoFitAllColumns();
+            else AutoFitColumn(c);
             e.Handled = true;
         }
+    }
+
+    private void SelectAllCells()
+    {
+        if (_vm is null || _vm.Rows.Count == 0) return;
+        if (Grid.CurrentColumn is null && Grid.Columns.Count > 0)
+        {
+            Grid.SelectedIndex = 0;
+            Grid.CurrentColumn = Grid.Columns[0];
+        }
+        Grid.SelectAll();
+        Grid.Focus();
+        _vm.StatusText = $"Selected all {_vm.Rows.Count} × {_vm.Columns.Count} cells";
+    }
+
+    /// <summary>Grid rows that are selected, in display order.</summary>
+    private List<int> SelectedViewRows()
+    {
+        if (_vm is null) return [];
+        if (AllSelected) return [.. _vm.AllViewRows];
+        var positions = new Dictionary<RowViewModel, int>(ReferenceEqualityComparer.Instance);
+        for (int i = 0; i < _vm.Rows.Count; i++) positions[_vm.Rows[i]] = i;
+        return Grid.SelectedItems.OfType<RowViewModel>()
+            .Select(r => positions.TryGetValue(r, out var i) ? i : -1)
+            .Where(i => i >= 0).Order().ToList();
+    }
+
+    // ----- Header context menus -----
+
+    private static MenuItem Item(string header, Action action, bool enabled = true, string? gesture = null)
+    {
+        var item = new MenuItem { Header = header, IsEnabled = enabled };
+        if (gesture is not null) item.InputGesture = KeyGesture.Parse(gesture);
+        item.Click += (_, _) => action();
+        return item;
+    }
+
+    /// <summary>Right-click on a column header: the column options Excel offers that make sense for CSV.</summary>
+    private void ShowColumnHeaderMenu(int column, Control anchor)
+    {
+        if (_vm is not { } vm || column >= vm.Columns.Count) return;
+        string name = vm.Columns[column];
+        var all = vm.AllViewRows;
+        bool anyHidden = Grid.Columns.Any(c => !c.IsVisible);
+
+        var menu = new ContextMenu
+        {
+            Items =
+            {
+                Item("Cu_t", async () =>
+                {
+                    if (Clipboard is not { } clip) return;
+                    await clip.SetTextAsync(vm.CopyText(all, [column]));
+                    vm.ClearCells(all, [column]);
+                }, gesture: "Ctrl+X"),
+                Item("_Copy", async () =>
+                {
+                    if (Clipboard is { } clip) await clip.SetTextAsync(vm.CopyText(all, [column]));
+                    vm.StatusText = $"Copied column {name}";
+                }, gesture: "Ctrl+C"),
+                Item("_Paste", async () =>
+                {
+                    if (Clipboard is { } clip && await clip.TryGetTextAsync() is { } text)
+                        vm.PasteBlock(0, column, text);
+                }, gesture: "Ctrl+V"),
+                new Separator(),
+                Item("Insert Column _Left", () => vm.InsertColumnAt(column)),
+                Item("Insert Column _Right", () => vm.InsertColumnAt(column + 1)),
+                Item("_Delete Column", () => vm.DeleteColumnAt(column), enabled: vm.Columns.Count > 1),
+                Item("Clear Co_ntents", () => vm.ClearCells(all, [column])),
+                new Separator(),
+                Item("_Sort A to Z", () => vm.SortBy(column, SortDirection.Ascending)),
+                Item("S_ort Z to A", () => vm.SortBy(column, SortDirection.Descending)),
+                Item("_Filter…", () =>
+                {
+                    if (Grid.Columns[column].Header is ColumnHeaderView view) ShowColumnMenu(column, view.DropDownButton);
+                }),
+                new Separator(),
+                Item("Re_name Header…", async () =>
+                {
+                    var result = await new InputDialog("Rename Header", $"New name for column \"{name}\":", name).ShowDialog<string?>(this);
+                    if (result is not null) vm.RenameColumn(column, result);
+                }),
+                Item("Column _Width…", async () =>
+                {
+                    var current = Math.Round(Grid.Columns[column].ActualWidth).ToString(CultureInfo.CurrentCulture);
+                    var result = await new InputDialog("Column Width", "Column width in pixels (20 to 1000):", current,
+                        t => double.TryParse(t, NumberStyles.Float, CultureInfo.CurrentCulture, out var w) && w is >= 20 and <= 1000 ? null : "Enter a number from 20 to 1000.")
+                        .ShowDialog<string?>(this);
+                    if (result is not null)
+                        Grid.Columns[column].Width = new DataGridLength(double.Parse(result, NumberStyles.Float, CultureInfo.CurrentCulture));
+                }),
+                Item("_AutoFit Column Width", () => AutoFitColumn(column)),
+                new Separator(),
+                Item("_Hide", () =>
+                {
+                    if (Grid.Columns.Count(c => c.IsVisible) <= 1) return;
+                    Grid.Columns[column].IsVisible = false;
+                    vm.StatusText = $"Hid column {name}. Right-click a header and choose Unhide to show it again.";
+                }, enabled: Grid.Columns.Count(c => c.IsVisible) > 1),
+                Item("_Unhide Columns", () =>
+                {
+                    foreach (var c in Grid.Columns) c.IsVisible = true;
+                }, enabled: anyHidden),
+            },
+        };
+        menu.Open(anchor);
+    }
+
+    /// <summary>Right-click on a row header: Excel's row options. Acts on all selected rows when the clicked row is one of them.</summary>
+    private void ShowRowHeaderMenu(int row, Control anchor)
+    {
+        if (_vm is not { } vm || row < 0 || row >= vm.Rows.Count) return;
+
+        var rows = SelectedViewRows();
+        if (!rows.Contains(row))
+        {
+            Grid.SelectedIndex = row;
+            if (Grid.CurrentColumn is null && Grid.Columns.Count > 0) Grid.CurrentColumn = Grid.Columns[0];
+            rows = [row];
+        }
+        int count = rows.Count;
+        string plural = count == 1 ? "Row" : $"{count} Rows";
+
+        var menu = new ContextMenu
+        {
+            Items =
+            {
+                Item("Cu_t", async () =>
+                {
+                    if (Clipboard is not { } clip) return;
+                    await clip.SetTextAsync(vm.CopyText(rows, vm.AllColumns));
+                    vm.ClearCells(rows, vm.AllColumns);
+                }, gesture: "Ctrl+X"),
+                Item("_Copy", async () =>
+                {
+                    if (Clipboard is { } clip) await clip.SetTextAsync(vm.CopyText(rows, vm.AllColumns));
+                    vm.StatusText = count == 1 ? "Copied row" : $"Copied {count} rows";
+                }, gesture: "Ctrl+C"),
+                Item("_Paste", async () =>
+                {
+                    if (Clipboard is { } clip && await clip.TryGetTextAsync() is { } text)
+                        vm.PasteBlock(rows[0], 0, text);
+                }, gesture: "Ctrl+V"),
+                new Separator(),
+                Item($"Insert {plural} _Above", () => vm.InsertRows(rows[0], count, below: false)),
+                Item($"Insert {plural} _Below", () => vm.InsertRows(rows[^1] + 1, count, below: true)),
+                Item($"_Delete {plural}", () => vm.DeleteRows(rows)),
+                Item("Clear Co_ntents", () => vm.ClearCells(rows, vm.AllColumns)),
+            },
+        };
+        menu.Open(anchor);
     }
 
     private void OnAutoFitColumnClick(object? sender, RoutedEventArgs e) =>
@@ -328,7 +515,7 @@ public partial class MainWindow : Window
     private void UpdateFillHandle()
     {
         var (row, column) = CurrentCell;
-        Rect? rect = _isEditing ? null : CellRect(row, column);
+        Rect? rect = _isEditing || Grid.SelectedItems.Count > 1 ? null : CellRect(row, column);
         var area = RowsArea();
         var corner = rect?.BottomRight;
 
@@ -509,6 +696,26 @@ public partial class MainWindow : Window
         if (row < 0 || col < 0) return;
 
         bool command = e.KeyModifiers.HasFlag(CommandModifier);
+
+        // With several rows selected (e.g. Select All), copy/cut/delete act on all their cells.
+        if (Grid.SelectedItems.Count > 1)
+        {
+            if (e.Key is Key.Delete or Key.Back && e.KeyModifiers == KeyModifiers.None)
+            {
+                e.Handled = true;
+                _vm.ClearCells(SelectedViewRows(), _vm.AllColumns);
+                return;
+            }
+            if (command && e.Key is Key.C or Key.X && Clipboard is { } multiClip)
+            {
+                e.Handled = true;
+                var rows = SelectedViewRows();
+                await multiClip.SetTextAsync(_vm.CopyText(rows, _vm.AllColumns));
+                if (e.Key == Key.X) _vm.ClearCells(rows, _vm.AllColumns);
+                else _vm.StatusText = $"Copied {rows.Count} rows";
+                return;
+            }
+        }
 
         // Delete / Backspace clear the cell, like a spreadsheet.
         if (e.Key is Key.Delete or Key.Back && e.KeyModifiers == KeyModifiers.None)

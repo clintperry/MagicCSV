@@ -472,6 +472,100 @@ public partial class MainViewModel : ViewModelBase
             : $"Split into {added + 1} columns";
     }
 
+    // ----- Header context menu operations -----
+
+    /// <summary>Deletes the given grid rows (in one undo step).</summary>
+    public void DeleteRows(IEnumerable<int> viewRows)
+    {
+        var rows = viewRows.Where(i => i >= 0 && i < Rows.Count).Distinct().OrderDescending().ToList();
+        if (rows.Count == 0) return;
+        RecordStructural(rows.Count == 1 ? "Delete Row" : "Delete Rows", () =>
+        {
+            foreach (int index in rows)
+            {
+                var row = Rows[index];
+                int source = row.SourceIndex;
+                _document.RemoveRow(source);
+                _allRows.RemoveAt(source);
+                Rows.RemoveAt(index);
+                Renumber(source);
+            }
+            SelectedRowIndex = Math.Min(rows[^1], Rows.Count - 1);
+            Touch();
+        });
+        StatusText = rows.Count == 1 ? "Deleted 1 row" : $"Deleted {rows.Count} rows";
+    }
+
+    /// <summary>Inserts blank rows at a grid position (above it, or below the row before it).</summary>
+    public void InsertRows(int viewIndex, int count, bool below)
+    {
+        if (count < 1) return;
+        RecordStructural(count == 1 ? "Insert Row" : "Insert Rows", () =>
+        {
+            for (int i = 0; i < count; i++)
+                InsertRow(below ? viewIndex + i : viewIndex, select: false, below: below);
+            SelectedRowIndex = Math.Clamp(viewIndex, 0, Rows.Count - 1);
+        });
+    }
+
+    /// <summary>Inserts a blank column at <paramref name="index"/>.</summary>
+    public void InsertColumnAt(int index) => RecordStructural("Insert Column", () => InsertColumn(index));
+
+    /// <summary>Deletes a column (in one undo step). The last remaining column can't be deleted.</summary>
+    public void DeleteColumnAt(int index)
+    {
+        if (index < 0 || index >= Columns.Count || Columns.Count == 1) return;
+        CurrentColumnIndex = index;
+        RecordStructural("Delete Column", DeleteCurrentColumn);
+    }
+
+    /// <summary>Empties the given cells (grid rows × columns) as one undo step.</summary>
+    public void ClearCells(IEnumerable<int> viewRows, IEnumerable<int> columns)
+    {
+        var cols = columns.Where(c => c >= 0 && c < Columns.Count).ToList();
+        int cleared = 0;
+        RecordCells("Clear Contents", () =>
+        {
+            foreach (int r in viewRows)
+            {
+                if (r < 0 || r >= Rows.Count) continue;
+                foreach (int c in cols)
+                {
+                    if (Rows[r][c].Length == 0) continue;
+                    Rows[r][c] = string.Empty;
+                    cleared++;
+                }
+            }
+        });
+        StatusText = cleared == 0 ? "Nothing to clear" : $"Cleared {cleared} cell{(cleared == 1 ? "" : "s")}";
+    }
+
+    public IEnumerable<int> AllViewRows => Enumerable.Range(0, Rows.Count);
+    public IEnumerable<int> AllColumns => Enumerable.Range(0, Columns.Count);
+
+    /// <summary>Renames a column header (undoable).</summary>
+    public void RenameColumn(int column, string name)
+    {
+        if (column < 0 || column >= Columns.Count || name == Columns[column]) return;
+        RecordStructural("Rename Column", () =>
+        {
+            _document.Headers[column] = name;
+            Columns[column] = name;
+            ColumnsReset?.Invoke(this, EventArgs.Empty);
+            Touch();
+        });
+    }
+
+    /// <summary>Tab-separated text for the given grid rows and columns, the format spreadsheets paste.</summary>
+    public string CopyText(IEnumerable<int> viewRows, IEnumerable<int> columns)
+    {
+        var cols = columns.Where(c => c >= 0 && c < Columns.Count).ToList();
+        var options = new CsvOptions { Delimiter = '\t', NewLine = Environment.NewLine };
+        var records = viewRows.Where(r => r >= 0 && r < Rows.Count)
+            .Select(r => (IReadOnlyList<string>)cols.Select(c => Rows[r][c]).ToList());
+        return CsvWriter.Write(records, options);
+    }
+
     // ----- Clipboard -----
 
     /// <summary>

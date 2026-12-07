@@ -6,7 +6,7 @@
         mc:Ignorable="d" d:DesignWidth="1000" d:DesignHeight="640"
         x:Class="MagicCSV.App.Views.MainWindow"
         x:DataType="vm:MainViewModel"
-        Icon="/Assets/avalonia-logo.ico"
+        Icon="/Assets/magiccsv.ico"
         Width="1100" Height="700"
         Title="{Binding Title}">
 
@@ -76,7 +76,7 @@
                   CanUserReorderColumns="False"
                   CanUserResizeColumns="True"
                   CanUserSortColumns="False"
-                  SelectionMode="Single"
+                  SelectionMode="Extended"
                   GridLinesVisibility="All"
                   HeadersVisibility="All"
                   RowHeaderWidth="48"
