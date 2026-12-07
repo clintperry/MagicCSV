@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     private const double DefaultColumnWidth = 120;
 
     private MainViewModel? _vm;
+    private readonly FormulaAssist _formulaAssist;
     private bool _isEditing;
     private string? _pendingText;
 
@@ -46,6 +47,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        _formulaAssist = new FormulaAssist(FormulaPopup);
 
         Grid.LoadingRow += (_, e) =>
             e.Row.Bind(DataGridRow.HeaderProperty, new Binding(nameof(RowViewModel.RowNumber)));
@@ -56,7 +58,7 @@ public partial class MainWindow : Window
             UpdateFillHandle();
         };
         Grid.BeginningEdit += (_, e) => { if (!e.Cancel) { _isEditing = true; _vm?.BeginCellEdit(); } UpdateFillHandle(); };
-        Grid.CellEditEnded += (_, _) => { _isEditing = false; _vm?.EndCellEdit(); UpdateFillHandle(); };
+        Grid.CellEditEnded += (_, _) => { _isEditing = false; _formulaAssist.Detach(); _vm?.EndCellEdit(); UpdateFillHandle(); };
         Grid.PreparingCellForEdit += OnPreparingCellForEdit;
         Grid.LayoutUpdated += (_, _) => UpdateFillHandle();
         Grid.SelectionChanged += (_, _) => UpdateFillHandle();
@@ -68,6 +70,7 @@ public partial class MainWindow : Window
         // so clicks there never reach the grid itself.
         AddHandler(PointerPressedEvent, OnGridPointerPressed, RoutingStrategies.Tunnel);
 
+        FormulaBar.GotFocus += (_, _) => _formulaAssist.Attach(FormulaBar);
         FormulaBar.KeyDown += OnFormulaBarKeyDown;
         FormulaBar.LostFocus += (_, _) => CommitFormulaBar(refocusGrid: false);
 
@@ -766,6 +769,8 @@ public partial class MainWindow : Window
 
     private void OnPreparingCellForEdit(object? sender, DataGridPreparingCellForEditEventArgs e)
     {
+        if (e.EditingElement is TextBox editor)
+            _formulaAssist.Attach(editor);
         if (_pendingText is null || e.EditingElement is not TextBox box) return;
 
         var text = _pendingText;

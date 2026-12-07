@@ -48,6 +48,7 @@ dotnet run --project src/MagicCSV.App
 
 Type `=` in a cell to write an Excel-style formula. The cell shows the result; F2, double-click or the **formula bar** (above the grid, with the current cell's address such as `B3`) shows and edits the formula itself.
 
+- **Inline help** (like Excel): while you type a function name, a list of matching functions appears; Up/Down choose, Tab or double-click inserts `NAME(`, Esc closes the help. Inside a function's parentheses a tip shows its arguments with the current one in bold, plus a one-line description. Works in the cell editor and the formula bar.
 - **References**: `A1`, `$A$1`, ranges `A1:C10` and whole columns `B:B`. Columns are lettered A, B, C… from the left whatever their header text, and row 1 is the first data row (the row numbers on the left), so the header row is never part of a formula.
 - **Operators**: `&` (join text), `+ - * / ^ %`, and comparisons `= <> < > <= >=`.
 - **Text functions**: `LEFT`, `RIGHT`, `MID`, `LEN`, `FIND`, `SEARCH` (with `?` `*` `~` wildcards), `SUBSTITUTE`, `REPLACE`, `TRIM`, `CLEAN`, `UPPER`, `LOWER`, `PROPER`, `CONCAT`, `CONCATENATE`, `TEXTJOIN`, `TEXTBEFORE`, `TEXTAFTER`, `REPT`, `EXACT`, `TEXT`, `FIXED`, `VALUE`, `NUMBERVALUE`, `CHAR`, `CODE`, `UNICHAR`, `UNICODE`, `T`, `REGEXTEST`, `REGEXEXTRACT`, `REGEXREPLACE`.

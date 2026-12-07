@@ -106,6 +106,9 @@
                   IsReadOnly="False" />
 
             <!-- Fill handle overlay: the small square at the current cell's bottom-right corner. -->
+            <!-- Inline formula help (function list and argument tip), shown under the cell editor or formula bar. -->
+            <Popup x:Name="FormulaPopup" />
+
             <Canvas x:Name="Overlay" ClipToBounds="True">
                 <Rectangle x:Name="FillPreview" IsVisible="False" IsHitTestVisible="False"
                            StrokeThickness="1.5" StrokeDashArray="3,2"
