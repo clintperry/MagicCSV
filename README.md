@@ -22,6 +22,20 @@ dotnet run --project src/MagicCSV.App
 
 `global.json` opts `dotnet test` into Microsoft.Testing.Platform, which xUnit v3 uses on the .NET 10 SDK.
 
+## Publishing a single executable
+
+MagicCSV publishes as one self-contained file (about 50 MB) that includes the .NET runtime and Avalonia's native libraries, so nothing has to be installed on the machine that runs it. Pick the profile for the target platform:
+
+```bash
+dotnet publish src/MagicCSV.App -p:PublishProfile=win-x64     # artifacts/publish/win-x64/MagicCSV.exe
+dotnet publish src/MagicCSV.App -p:PublishProfile=linux-x64   # artifacts/publish/linux-x64/MagicCSV
+dotnet publish src/MagicCSV.App -p:PublishProfile=osx-arm64   # artifacts/publish/osx-arm64/MagicCSV
+```
+
+Any platform can publish for any other. The shared settings are in `src/MagicCSV.App/Properties/PublishProfiles/SingleFile.targets`. On first launch the native Skia and HarfBuzz libraries are unpacked to a per-user cache, so the first start is slightly slower than later ones.
+
+The **Release** GitHub Actions workflow builds all three executables. Run it from the Actions tab to download them as build artifacts, or push a tag such as `v1.0.0` to attach them to a GitHub release. After downloading on Linux or macOS, run `chmod +x` on the file; on macOS it is ad-hoc signed but not notarized, so the first launch needs right-click > Open (or `xattr -d com.apple.quarantine MagicCSV-osx-arm64`).
+
 ## Editing
 
 - Arrow keys, Tab / Shift+Tab, Enter to move between cells

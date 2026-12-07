@@ -1,0 +1,85 @@
+name: Release
+
+# Builds MagicCSV as a single self-contained executable for Windows, Linux and macOS.
+# - Run it by hand from the Actions tab to get the executables as build artifacts.
+# - Push a tag such as v1.0.0 to also publish them on a GitHub release.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            os: windows-latest
+            exe: MagicCSV.exe
+          - rid: linux-x64
+            os: ubuntu-latest
+            exe: MagicCSV
+          - rid: osx-arm64
+            os: macos-latest
+            exe: MagicCSV
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: Test
+        if: matrix.rid == 'linux-x64'
+        run: dotnet test
+
+      - name: Publish
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$GITHUB_REF_TYPE" == "tag" ]] || version="0.0.0-ci.${GITHUB_RUN_NUMBER}"
+          dotnet publish src/MagicCSV.App -p:PublishProfile=${{ matrix.rid }} -p:Version="$version"
+
+      - name: Check the output is a single file
+        shell: bash
+        run: |
+          ls -la artifacts/publish/${{ matrix.rid }}
+          count=$(ls artifacts/publish/${{ matrix.rid }} | wc -l)
+          [[ "$count" == "1" ]] || { echo "Expected 1 file, found $count"; exit 1; }
+
+      - name: Name the executable
+        shell: bash
+        run: |
+          mkdir -p dist
+          name="MagicCSV-${{ matrix.rid }}"
+          [[ "${{ matrix.exe }}" == *.exe ]] && name="$name.exe"
+          cp "artifacts/publish/${{ matrix.rid }}/${{ matrix.exe }}" "dist/$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MagicCSV-${{ matrix.rid }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          chmod +x dist/MagicCSV-linux-x64 dist/MagicCSV-osx-arm64
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "MagicCSV $GITHUB_REF_NAME" --generate-notes
