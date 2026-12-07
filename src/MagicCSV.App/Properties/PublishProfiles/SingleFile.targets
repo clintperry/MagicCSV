@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Shared settings for the single-file publish profiles in this folder.
+
+  Each profile produces one self-contained executable: the .NET runtime and
+  Avalonia's native Skia / HarfBuzz libraries are bundled inside it, so nothing
+  needs to be installed on the target machine. Native libraries are extracted to
+  a per-user cache on first launch.
+
+  Trimming is left off: Avalonia's XAML loading and the DataGrid use reflection.
+-->
+<Project>
+  <PropertyGroup>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <PublishTrimmed>false</PublishTrimmed>
+    <!-- Keep symbols inside the assemblies so no .pdb files sit beside the exe. -->
+    <DebugType>embedded</DebugType>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>
+    <PublishDir>$(MSBuildThisFileDirectory)..\..\..\..\artifacts\publish\$(RuntimeIdentifier)\</PublishDir>
+  </PropertyGroup>
+
+  <!-- SkiaSharp ships native .pdb files as runtime assets; leave them out. -->
+  <Target Name="ExcludeNativeSymbolsFromPublish" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb'" />
+    </ItemGroup>
+  </Target>
+</Project>
