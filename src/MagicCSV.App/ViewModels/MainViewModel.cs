@@ -12,7 +12,7 @@ namespace MagicCSV.App.ViewModels;
 public partial class MainViewModel : ViewModelBase
 {
     private readonly IFileDialogService? _files;
-    private CsvDocument _document = CsvDocument.CreateEmpty();
+    private CsvDocument _document = CsvDocument.CreateEmpty(columns: 1, rows: 0);
     private IStorageFile? _currentFile;
 
     /// <summary>Every row in document (file) order. <see cref="Rows"/> is the filtered/sorted view of these.</summary>
@@ -78,6 +78,12 @@ public partial class MainViewModel : ViewModelBase
     /// <summary>Raised when filters or sorting change so the view can update header indicators.</summary>
     public event EventHandler? ViewChanged;
 
+    /// <summary>Raised after any cell or the sheet's shape changes, so the sheet can redraw.</summary>
+    public event EventHandler? SheetChanged;
+
+    /// <summary>Raised when a file is opened or a new sheet started, so the view can reset column widths.</summary>
+    public event EventHandler? DocumentLoaded;
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(Title))]
     public partial string FileName { get; set; } = "Untitled.csv";
@@ -119,7 +125,7 @@ public partial class MainViewModel : ViewModelBase
     public bool HasSort => ViewState.Sort is not null;
 
     [RelayCommand]
-    private void New() => LoadDocument(CsvDocument.CreateEmpty(), null);
+    private void New() => LoadDocument(CsvDocument.CreateEmpty(columns: 1, rows: 0), null);
 
     // ----- Undo / redo -----
 
@@ -217,8 +223,10 @@ public partial class MainViewModel : ViewModelBase
         if (sourceRow >= 0 && sourceRow < _allRows.Count)
             _allRows[sourceRow].SetSilently(column, value);
         if (FormulaEngine.LooksLikeFormula(value)) _hasFormulas = true;
+        _columnHasData = null;
         FormulasChanged();
         OnPropertyChanged(nameof(RowSummary));
+        SheetChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>
@@ -263,7 +271,7 @@ public partial class MainViewModel : ViewModelBase
 
         ColumnsReset?.Invoke(this, EventArgs.Empty);
         RefreshView();
-        if (Rows.Count > 0) SelectedRowIndex = Math.Clamp(selected, 0, Rows.Count - 1);
+        SelectedRowIndex = Math.Clamp(selected, 0, ViewRowCount - 1);
         OnPropertyChanged(nameof(ColumnCount));
         Touch();
     }
@@ -327,7 +335,6 @@ public partial class MainViewModel : ViewModelBase
         _allRows.RemoveAt(source);
         Rows.RemoveAt(index);
         Renumber(source);
-        SelectedRowIndex = Math.Min(index, Rows.Count - 1);
         Touch();
     }
 
@@ -469,7 +476,7 @@ public partial class MainViewModel : ViewModelBase
     {
         var order = ViewState.Apply(DisplayRows());
         Rows = new ObservableCollection<RowViewModel>(order.Select(i => _allRows[i]));
-        SelectedRowIndex = Rows.Count > 0 ? 0 : -1;
+        SelectedRowIndex = 0;
         OnPropertyChanged(nameof(RowCount));
         OnPropertyChanged(nameof(RowSummary));
         OnPropertyChanged(nameof(HasFilters));
@@ -485,8 +492,11 @@ public partial class MainViewModel : ViewModelBase
     /// </summary>
     public int FillRange(int row, int column, int targetRow, int targetColumn, FillMode mode)
     {
+        if (!IsCell(row, column) || targetRow < 0 || targetColumn < 0 ||
+            targetRow >= ViewRowCount || targetColumn >= ViewColumnCount) return 0;
         int filled = 0;
-        RecordCells("Fill", () => filled = FillRangeCore(row, column, targetRow, targetColumn, mode));
+        ChangeCells("Fill", Math.Max(row, targetRow), Math.Max(column, targetColumn),
+            () => filled = FillRangeCore(row, column, targetRow, targetColumn, mode));
         return filled;
     }
 
@@ -602,7 +612,7 @@ public partial class MainViewModel : ViewModelBase
                 Rows.RemoveAt(index);
                 Renumber(source);
             }
-            SelectedRowIndex = Math.Min(rows[^1], Rows.Count - 1);
+            SelectedRowIndex = Math.Max(rows[^1], 0);
             Touch();
         });
         StatusText = rows.Count == 1 ? "Deleted 1 row" : $"Deleted {rows.Count} rows";
@@ -616,7 +626,7 @@ public partial class MainViewModel : ViewModelBase
         {
             for (int i = 0; i < count; i++)
                 InsertRow(below ? viewIndex + i : viewIndex, select: false, below: below);
-            SelectedRowIndex = Math.Clamp(viewIndex, 0, Rows.Count - 1);
+            SelectedRowIndex = Math.Max(viewIndex, 0);
         });
     }
 
@@ -658,9 +668,11 @@ public partial class MainViewModel : ViewModelBase
     /// <summary>Renames a column header (undoable).</summary>
     public void RenameColumn(int column, string name)
     {
-        if (column < 0 || column >= Columns.Count || name == Columns[column]) return;
+        if (column < 0 || column >= ViewColumnCount || name == HeaderAt(column)) return;
+        if (!CanGrowTo(-1, column)) return;
         RecordStructural("Rename Column", () =>
         {
+            EnsureCell(-1, column);
             _document.Headers[column] = name;
             Columns[column] = name;
             ColumnsReset?.Invoke(this, EventArgs.Empty);
@@ -702,49 +714,149 @@ public partial class MainViewModel : ViewModelBase
             block = copied.Raw.Select(r => r.Select(v => _formulas.IsFormula(v) ? FormulaReferences.Offset(v, dRow, dCol) : v).ToArray()).ToList();
         }
 
-        // Growing the sheet is a structural change; otherwise only cells change.
-        bool grows = startColumn + block.Max(r => r.Length) > _document.ColumnCount || startRow + block.Count > Rows.Count;
-        if (grows)
-            RecordStructural("Paste", () => PasteBlockCore(startRow, startColumn, block));
-        else
-            RecordCells("Paste", () => PasteBlockCore(startRow, startColumn, block));
+        // Keep within the sheet: whatever would land past the last row or column is dropped.
+        int width = Math.Min(block.Max(r => r.Length), ViewColumnCount - startColumn);
+        int height = Math.Min(block.Count, ViewRowCount - startRow);
+        if (width <= 0 || height <= 0) return;
+
+        ChangeCells("Paste", startRow + height - 1, startColumn + width - 1, () =>
+        {
+            for (int r = 0; r < height; r++)
+            {
+                var row = Rows[startRow + r];
+                for (int c = 0; c < block[r].Length && c < width; c++)
+                    row[startColumn + c] = block[r][c];
+            }
+            Touch();
+        });
+        StatusText = $"Pasted {height} × {width} cells";
     }
 
-    private void PasteBlockCore(int startRow, int startColumn, List<string[]> block)
+    // ----- The full sheet -----
+    // The grid shows every row and column a spreadsheet has (A to XFD, 1,048,576 rows). Only the
+    // rows and columns holding data exist in the document; the rest are drawn empty, and editing
+    // one grows the document to reach it. Grid rows past the data map to the file rows after it.
+
+    /// <summary>Rows the grid shows: the (filtered) data rows, then empty rows up to the sheet's last row.</summary>
+    public int ViewRowCount => Rows.Count + Math.Max(0, CsvDocument.MaxRows - _allRows.Count);
+
+    /// <summary>Columns the grid shows (A to XFD).</summary>
+    public int ViewColumnCount => CsvDocument.MaxColumns;
+
+    /// <summary>The row number shown in a grid row's header (its file row, counting from 1).</summary>
+    public int RowNumberAt(int viewRow) =>
+        viewRow < Rows.Count ? Rows[viewRow].SourceIndex + 1 : _allRows.Count + (viewRow - Rows.Count) + 1;
+
+    /// <summary>A column's header text: the CSV header, or the column letter past the data.</summary>
+    public string HeaderAt(int column) => column < Columns.Count ? Columns[column] : CsvDocument.ColumnName(column);
+
+    /// <summary>What a cell shows (a formula's result); empty past the data.</summary>
+    public string DisplayAt(int row, int column) => IsCell(row, column) ? Rows[row].Display[column] : string.Empty;
+
+    private bool[]? _columnHasData;
+
+    /// <summary>True when any cell in the column has text.</summary>
+    public bool ColumnHasData(int column)
     {
-        int neededColumns = startColumn + block.Max(r => r.Length);
+        if (column < 0 || column >= Columns.Count) return false;
+        if (_columnHasData is null || _columnHasData.Length != Columns.Count)
+        {
+            var has = new bool[Columns.Count];
+            int remaining = has.Length;
+            foreach (var row in _document.Rows)
+            {
+                for (int c = 0; c < has.Length && c < row.Count; c++)
+                {
+                    if (has[c] || row[c].Length == 0) continue;
+                    has[c] = true;
+                    remaining--;
+                }
+                if (remaining == 0) break;
+            }
+            _columnHasData = has;
+        }
+        return _columnHasData[column];
+    }
+
+    /// <summary>
+    /// Whether a column header shows the sort/filter dropdown: when the column has data, or when it is
+    /// filtered or sorted (so that can be cleared).
+    /// </summary>
+    public bool ShowsFilterButton(int column) =>
+        ColumnHasData(column) || ViewState.IsFiltered(column) || ViewState.SortDirectionOf(column) is not null;
+
+    /// <summary>
+    /// The most cells the sheet grows to by editing past the data. A CSV file is a full rectangle, so
+    /// one value at XFD1048576 would mean 17 billion cells (a file of many gigabytes); files that are
+    /// already bigger still open and edit normally.
+    /// </summary>
+    public const long MaxGrowCells = 10_000_000;
+
+    private bool CanGrowTo(int lastRow, int lastColumn)
+    {
+        long rows = Math.Max(_allRows.Count, _allRows.Count + (lastRow - Rows.Count) + 1);
+        long columns = Math.Max(Columns.Count, lastColumn + 1);
+        long current = (long)_allRows.Count * Columns.Count;
+        if (rows * columns <= Math.Max(MaxGrowCells, current)) return true;
+        StatusText = $"That cell is too far from the data: the file would need {rows:N0} rows × {columns:N0} columns. " +
+                     $"MagicCSV grows a CSV file up to {MaxGrowCells:N0} cells.";
+        return false;
+    }
+
+    /// <summary>Grows the document (rows at the end, columns at the right) so the grid cell exists.</summary>
+    private void EnsureCell(int viewRow, int column)
+    {
+        column = Math.Min(column, CsvDocument.MaxColumns - 1);
         bool columnsChanged = false;
-        while (_document.ColumnCount < neededColumns)
+        while (_document.ColumnCount <= column)
         {
             _document.InsertColumn(_document.ColumnCount);
             columnsChanged = true;
         }
-        while (Rows.Count < startRow + block.Count)
-            InsertRow(Rows.Count, select: false);
-
         if (columnsChanged)
         {
             Columns.Clear();
             foreach (var h in _document.Headers) Columns.Add(h);
         }
 
-        for (int r = 0; r < block.Count; r++)
+        int add = Math.Min(viewRow - Rows.Count + 1, CsvDocument.MaxRows - _allRows.Count);
+        for (int i = 0; i < add; i++)
         {
-            var row = Rows[startRow + r];
-            for (int c = 0; c < block[r].Length; c++)
-                row[startColumn + c] = block[r][c];
+            int source = _allRows.Count;
+            _document.Rows.Add(Enumerable.Repeat(string.Empty, _document.ColumnCount).ToList());
+            var row = new RowViewModel(_document.Rows[source], OnCellChanged, DisplayText) { SourceIndex = source };
+            _allRows.Add(row);
+            Rows.Add(row);
         }
 
-        if (columnsChanged)
-            RefreshAfterColumnChange();
-        else
-            Touch();
-
-        StatusText = $"Pasted {block.Count} × {block.Max(r => r.Length)} cells";
+        if (columnsChanged) RefreshAfterColumnChange();
+        else if (add > 0) Touch();
     }
 
-    public string GetCell(int row, int column) =>
-        row >= 0 && row < Rows.Count ? Rows[row][column] : string.Empty;
+    /// <summary>
+    /// Runs a change to the cells up to (<paramref name="lastRow"/>, <paramref name="lastColumn"/>) as one
+    /// undo step. If that reaches past the data, the document grows first, and undo shrinks it again.
+    /// </summary>
+    private void ChangeCells(string description, int lastRow, int lastColumn, Action change)
+    {
+        if (lastRow < Rows.Count && lastColumn < Columns.Count)
+        {
+            RecordCells(description, change);
+            return;
+        }
+        if (!CanGrowTo(lastRow, lastColumn)) return;
+        RecordStructural(description, () =>
+        {
+            EnsureCell(lastRow, lastColumn);
+            // The snapshot taken by RecordStructural restores these cells too, so they need no entries of their own.
+            var outer = _batch;
+            _batch = [];
+            try { change(); }
+            finally { _batch = outer; }
+        });
+    }
+
+    public string GetCell(int row, int column) => IsCell(row, column) ? Rows[row][column] : string.Empty;
 
     /// <summary>
     /// Text to put on the clipboard for one cell: what the cell shows (a formula's result), like
@@ -752,8 +864,7 @@ public partial class MainViewModel : ViewModelBase
     /// </summary>
     public string CopyCell(int row, int column)
     {
-        if (!IsCell(row, column)) return string.Empty;
-        var text = Rows[row].Display[column];
+        var text = DisplayAt(row, column);
         RememberCopy(text, [row], [column]);
         return text;
     }
@@ -761,16 +872,27 @@ public partial class MainViewModel : ViewModelBase
     private void RememberCopy(string text, IReadOnlyList<int> rows, IReadOnlyList<int> columns)
     {
         if (rows.Count == 0 || columns.Count == 0) { _copied = null; return; }
-        var raw = rows.Select(r => columns.Select(c => Rows[r][c]).ToArray()).ToArray();
+        var raw = rows.Select(r => columns.Select(c => GetCell(r, c)).ToArray()).ToArray();
         // Only worth remembering when there is a formula to restore.
         _copied = raw.Any(r => r.Any(FormulaEngine.LooksLikeFormula))
-            ? new CopiedBlock(text, raw, Rows[rows[0]].SourceIndex, columns[0])
+            ? new CopiedBlock(text, raw, RowNumberAt(rows[0]) - 1, columns[0])
             : null;
     }
 
+    /// <summary>Sets a cell; a cell past the data grows the document to reach it.</summary>
     public void SetCell(int row, int column, string value)
     {
-        if (row >= 0 && row < Rows.Count) Rows[row][column] = value;
+        value ??= string.Empty;
+        if (IsCell(row, column))
+        {
+            Rows[row][column] = value;
+            return;
+        }
+        if (row < 0 || column < 0 || row >= ViewRowCount || column >= ViewColumnCount || value.Length == 0)
+            return;
+        ChangeCells("Edit", row, column, () => Rows[row][column] = value);
+        if (IsCell(row, column) && FormulaEngine.LooksLikeFormula(value) && !_formulas.TryParse(value, out _, out var error))
+            StatusText = $"Not a valid formula ({error}), so it is kept as text.";
     }
 
     private bool IsCell(int row, int column) =>
@@ -783,7 +905,8 @@ public partial class MainViewModel : ViewModelBase
     /// </summary>
     private void InsertRow(int index, bool select = true, bool below = false)
     {
-        index = Math.Clamp(index, 0, Rows.Count);
+        if (index > Rows.Count) return; // past the data: there is nothing below to move down
+        index = Math.Max(index, 0);
         int source = below && index > 0 ? Rows[index - 1].SourceIndex + 1
             : index < Rows.Count ? Rows[index].SourceIndex
             : _allRows.Count;
@@ -799,7 +922,8 @@ public partial class MainViewModel : ViewModelBase
 
     private void InsertColumn(int index)
     {
-        index = Math.Clamp(index, 0, Columns.Count);
+        if (index > Columns.Count) return; // past the data: there is nothing to the right to move
+        index = Math.Max(index, 0);
         _document.InsertColumn(index, $"Column {_document.ColumnCount + 1}");
         Columns.Insert(index, _document.Headers[index]);
         ViewState.ColumnInserted(index);
@@ -840,6 +964,8 @@ public partial class MainViewModel : ViewModelBase
 
         ViewState.Clear();
         FileName = file?.Name ?? "Untitled.csv";
+        _columnHasData = null;
+        DocumentLoaded?.Invoke(this, EventArgs.Empty);
         ColumnsReset?.Invoke(this, EventArgs.Empty);
         RefreshView();
         _undo.Clear();
@@ -856,7 +982,7 @@ public partial class MainViewModel : ViewModelBase
             await using var stream = await file.OpenWriteAsync();
             stream.SetLength(0);
             bool asValues = !SaveFormulas && _hasFormulas && ScanForFormulas(parsedOnly: true);
-            await _document.SaveAsync(stream, asValues ? _formulas : null);
+            await _document.SaveAsync(stream, asValues ? _formulas : null, usedRangeOnly: true);
             _currentFile = file;
             FileName = file.Name;
             _undo.MarkSaved();
@@ -878,6 +1004,8 @@ public partial class MainViewModel : ViewModelBase
     private void Touch()
     {
         _changeCount++;
+        _columnHasData = null;
+        SheetChanged?.Invoke(this, EventArgs.Empty);
         FormulasChanged();
         OnPropertyChanged(nameof(RowCount));
         OnPropertyChanged(nameof(TotalRowCount));
@@ -917,7 +1045,7 @@ public partial class MainViewModel : ViewModelBase
         Dispatcher.UIThread.Post(() =>
         {
             _displayRefreshPosted = false;
-            foreach (var row in _allRows) row.Display.Refresh();
+            SheetChanged?.Invoke(this, EventArgs.Empty);
         }, DispatcherPriority.Background);
     }
 
@@ -980,15 +1108,15 @@ public partial class MainViewModel : ViewModelBase
     private void UpdateFormulaBar()
     {
         int row = SelectedRowIndex, column = CurrentColumnIndex;
-        HasCurrentCell = IsCell(row, column);
-        CurrentCellName = HasCurrentCell ? $"{CsvDocument.ColumnName(column)}{Rows[row].SourceIndex + 1}" : string.Empty;
-        CurrentCellText = HasCurrentCell ? Rows[row][column] : string.Empty;
+        HasCurrentCell = row >= 0 && column >= 0 && row < ViewRowCount && column < ViewColumnCount;
+        CurrentCellName = HasCurrentCell ? $"{CsvDocument.ColumnName(column)}{RowNumberAt(row)}" : string.Empty;
+        CurrentCellText = GetCell(row, column);
     }
 
     /// <summary>Stores text typed in the formula bar into the current cell.</summary>
     public void CommitFormulaBar(string? text)
     {
-        if (!IsCell(SelectedRowIndex, CurrentColumnIndex)) return;
+        if (!HasCurrentCell) return;
         SetCell(SelectedRowIndex, CurrentColumnIndex, text ?? string.Empty);
         UpdateFormulaBar();
     }

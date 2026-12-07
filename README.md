@@ -6,7 +6,7 @@ A cross-platform CSV editor with an Excel-like editing experience, built with .N
 
 | Project | Purpose |
 | --- | --- |
-| `src/MagicCSV.App` | Avalonia desktop app (MVVM with CommunityToolkit.Mvvm, Avalonia DataGrid) |
+| `src/MagicCSV.App` | Avalonia desktop app (MVVM with CommunityToolkit.Mvvm, custom virtualized sheet control showing A–XFD × 1,048,576 rows) |
 | `src/MagicCSV.Core` | UI-free CSV model: RFC 4180 parser, writer, delimiter detection, editable `CsvDocument`, fill series, text to columns, filter/sort state, undo stack, settings, and the formula engine (`Formulas/`) |
 | `tests/MagicCSV.Core.Tests` | xUnit v3 tests for the core library |
 
