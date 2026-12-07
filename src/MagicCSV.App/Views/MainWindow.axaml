@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:MagicCSV.App.ViewModels"
+        xmlns:views="using:MagicCSV.App.Views"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         mc:Ignorable="d" d:DesignWidth="1000" d:DesignHeight="640"
@@ -15,7 +16,7 @@
     </Design.DataContext>
 
     <DockPanel>
-        <Menu DockPanel.Dock="Top">
+        <Menu x:Name="MainMenu" DockPanel.Dock="Top">
             <MenuItem Header="_File">
                 <MenuItem x:Name="NewMenuItem" Header="_New" Command="{Binding NewCommand}" />
                 <MenuItem x:Name="OpenMenuItem" Header="_Open…" Command="{Binding OpenCommand}" />
@@ -91,36 +92,12 @@
             </Grid>
         </Border>
 
-        <!-- Columns are generated in code-behind because CSV files have a dynamic shape. -->
+        <!-- The sheet draws only the cells in view, so it can show A to XFD and 1,048,576 rows. -->
         <Panel>
-        <DataGrid x:Name="Grid"
-                  ItemsSource="{Binding Rows}"
-                  SelectedIndex="{Binding SelectedRowIndex, Mode=TwoWay}"
-                  AutoGenerateColumns="False"
-                  CanUserReorderColumns="False"
-                  CanUserResizeColumns="True"
-                  CanUserSortColumns="False"
-                  SelectionMode="Extended"
-                  GridLinesVisibility="All"
-                  HeadersVisibility="All"
-                  RowHeaderWidth="48"
-                  RowHeight="22"
-                  ColumnHeaderHeight="26"
-                  IsReadOnly="False" />
+            <views:SheetView x:Name="Sheet" />
 
-            <!-- Fill handle overlay: the small square at the current cell's bottom-right corner. -->
             <!-- Inline formula help (function list and argument tip), shown under the cell editor or formula bar. -->
             <Popup x:Name="FormulaPopup" />
-
-            <Canvas x:Name="Overlay" ClipToBounds="True">
-                <Rectangle x:Name="FillPreview" IsVisible="False" IsHitTestVisible="False"
-                           StrokeThickness="1.5" StrokeDashArray="3,2"
-                           Stroke="{DynamicResource SystemControlForegroundBaseHighBrush}" />
-                <Border x:Name="FillHandle" IsVisible="False" Width="7" Height="7"
-                        Cursor="Cross" BorderThickness="1" BorderBrush="White"
-                        Background="{DynamicResource SystemControlHighlightAccentBrush}"
-                        ToolTip.Tip="Drag to fill (Ctrl: same value). Double-click to fill down (Ctrl: same value)." />
-            </Canvas>
         </Panel>
     </DockPanel>
 </Window>

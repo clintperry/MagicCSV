@@ -39,6 +39,7 @@ public class CsvDocumentTests
     [InlineData(26, "AA")]
     [InlineData(701, "ZZ")]
     [InlineData(702, "AAA")]
+    [InlineData(CsvDocument.MaxColumns - 1, "XFD")]
     public void ColumnName_matches_spreadsheet_convention(int index, string expected)
     {
         Assert.Equal(expected, CsvDocument.ColumnName(index));
@@ -71,5 +72,46 @@ public class CsvDocumentTests
         public override void SetLength(long value) => inner.SetLength(value);
         public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
         protected override void Dispose(bool disposing) { }
+    }
+
+    [Fact]
+    public void Sheet_limits_match_excel()
+    {
+        Assert.Equal(1_048_576, CsvDocument.MaxRows);
+        Assert.Equal("XFD", CsvDocument.ColumnName(CsvDocument.MaxColumns - 1));
+    }
+
+    [Fact]
+    public void UsedRange_ignores_trailing_empty_rows_and_default_columns()
+    {
+        var doc = CsvDocument.CreateEmpty(5, 10);
+        doc.Rows[3][1] = "x";
+        doc.Rows[1][2] = "y";
+        Assert.Equal((4, 3), doc.UsedRange());
+    }
+
+    [Fact]
+    public void UsedRange_keeps_named_headers()
+    {
+        var doc = CsvDocument.FromText("Name,Age,Notes\nBob,,\n,,\n");
+        Assert.Equal((1, 3), doc.UsedRange());
+    }
+
+    [Fact]
+    public void UsedRange_of_empty_sheet_is_one_column()
+    {
+        Assert.Equal((0, 1), CsvDocument.CreateEmpty(1, 0).UsedRange());
+        Assert.Equal((0, 1), CsvDocument.CreateEmpty(4, 30).UsedRange());
+    }
+
+    [Fact]
+    public void ToText_used_range_only_trims_the_unused_part()
+    {
+        var doc = CsvDocument.CreateEmpty(6, 50);
+        doc.Rows[0][0] = "a";
+        doc.Rows[2][1] = "b";
+        Assert.Equal("A,B\r\na,\r\n,\r\n,b", doc.ToText(usedRangeOnly: true));
+        // Without the option every row and column is written.
+        Assert.Equal(51, doc.ToText().Split("\r\n").Length);
     }
 }

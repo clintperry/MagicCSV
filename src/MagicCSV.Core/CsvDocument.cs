@@ -63,27 +63,59 @@ public sealed class CsvDocument
     /// The file's text. Cells hold what the user typed, so formulas are written as formulas
     /// unless <paramref name="formulaValues"/> is given: then each formula cell is written as its result.
     /// </summary>
-    public string ToText(FormulaEngine? formulaValues = null)
+    /// <param name="usedRangeOnly">
+    /// Leave out trailing rows that are entirely empty and trailing columns that are empty and still
+    /// have their default letter header, so a sheet only writes the part that holds data.
+    /// </param>
+    public string ToText(FormulaEngine? formulaValues = null, bool usedRangeOnly = false)
     {
-        IEnumerable<IReadOnlyList<string>> rows = Rows;
+        var (rowCount, columnCount) = usedRangeOnly ? UsedRange() : (RowCount, ColumnCount);
+        IEnumerable<IReadOnlyList<string>> rows = Rows.Take(rowCount).Select(row =>
+            (IReadOnlyList<string>)(columnCount == row.Count ? row : row.Take(columnCount).ToList()));
         if (formulaValues is not null)
         {
             formulaValues.Invalidate();
-            rows = Rows.Select((row, r) => (IReadOnlyList<string>)row
+            rows = rows.Select((row, r) => (IReadOnlyList<string>)row
                 .Select((cell, c) => formulaValues.IsFormula(cell) ? formulaValues.GetDisplayText(r, c) : cell)
                 .ToList());
         }
-        IEnumerable<IReadOnlyList<string>> records = Options.HasHeader ? [Headers, .. rows] : rows;
+        IReadOnlyList<string> headers = columnCount == ColumnCount ? Headers : Headers.Take(columnCount).ToList();
+        IEnumerable<IReadOnlyList<string>> records = Options.HasHeader ? [headers, .. rows] : rows;
         return CsvWriter.Write(records, Options);
+    }
+
+    /// <summary>
+    /// The part of the table that holds anything: rows up to the last one with a non-empty cell, and
+    /// columns up to the last one with a non-empty cell or a header the user named. At least one column.
+    /// </summary>
+    public (int Rows, int Columns) UsedRange()
+    {
+        int rows = 0, columns = 0;
+        for (int r = 0; r < Rows.Count; r++)
+        {
+            var row = Rows[r];
+            for (int c = row.Count - 1; c >= 0; c--)
+            {
+                if (row[c].Length == 0) continue;
+                rows = r + 1;
+                columns = Math.Max(columns, c + 1);
+                break;
+            }
+        }
+        for (int c = ColumnCount - 1; c >= columns; c--)
+        {
+            if (Headers[c] != ColumnName(c)) { columns = c + 1; break; }
+        }
+        return (rows, Math.Min(Math.Max(columns, 1), ColumnCount));
     }
 
     public async Task SaveAsync(Stream stream, CancellationToken ct = default) => await SaveAsync(stream, null, ct);
 
     /// <summary>Writes the file; see <see cref="ToText"/> for how formulas are written.</summary>
-    public async Task SaveAsync(Stream stream, FormulaEngine? formulaValues, CancellationToken ct = default)
+    public async Task SaveAsync(Stream stream, FormulaEngine? formulaValues, CancellationToken ct = default, bool usedRangeOnly = false)
     {
         await using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        await writer.WriteAsync(ToText(formulaValues).AsMemory(), ct);
+        await writer.WriteAsync(ToText(formulaValues, usedRangeOnly).AsMemory(), ct);
     }
 
     // Inserting or deleting rows and columns adjusts the references in formulas, like Excel.
@@ -145,6 +177,12 @@ public sealed class CsvDocument
         Rows.Clear();
         Rows.AddRange(reordered);
     }
+
+    /// <summary>Data rows a sheet can show (Excel's limit).</summary>
+    public const int MaxRows = 1_048_576;
+
+    /// <summary>Columns a sheet can show, A to XFD (Excel's limit).</summary>
+    public const int MaxColumns = 16_384;
 
     /// <summary>Spreadsheet style column name: 0 → A, 25 → Z, 26 → AA.</summary>
     public static string ColumnName(int index)
