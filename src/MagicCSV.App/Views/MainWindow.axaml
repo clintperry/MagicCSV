@@ -22,6 +22,8 @@
                 <Separator />
                 <MenuItem x:Name="SaveMenuItem" Header="_Save" Command="{Binding SaveCommand}" />
                 <MenuItem x:Name="SaveAsMenuItem" Header="Save _As…" Command="{Binding SaveAsCommand}" />
+                <MenuItem Header="Save _Formulas in File" ToggleType="CheckBox" IsChecked="{Binding SaveFormulas}"
+                          ToolTip.Tip="On: formula cells are saved as formulas (=LEFT(A1,3)). Off: they are saved as their results, which other programs can read." />
                 <Separator />
                 <MenuItem Header="E_xit" Click="OnExitClick" />
             </MenuItem>
@@ -47,6 +49,9 @@
                 <MenuItem Header="Clear All _Filters" Command="{Binding ClearAllFiltersCommand}" IsEnabled="{Binding HasFilters}" />
                 <Separator />
                 <MenuItem x:Name="TextToColumnsMenuItem" Header="_Text to Columns…" Click="OnTextToColumnsClick" />
+                <Separator />
+                <MenuItem Header="Con_vert Formulas to Values" Command="{Binding ConvertFormulasToValuesCommand}"
+                          ToolTip.Tip="Replace every formula with its current result." />
             </MenuItem>
             <MenuItem Header="_View">
                 <MenuItem Header="_Font…" Click="OnFontClick" />
@@ -64,6 +69,22 @@
                     <Run Text="{Binding RowSummary}" /><Run Text=" × " /><Run Text="{Binding ColumnCount}" /><Run Text=" columns" />
                 </TextBlock>
                 <TextBlock Grid.Column="2" Text="{Binding DelimiterName}" VerticalAlignment="Center" />
+            </Grid>
+        </Border>
+
+        <!-- Formula bar: the current cell's address and its contents as typed (formulas included). -->
+        <Border DockPanel.Dock="Top" BorderThickness="0,0,0,1" Padding="4,3"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}">
+            <Grid ColumnDefinitions="64,Auto,*">
+                <TextBlock Text="{Binding CurrentCellName}" VerticalAlignment="Center" HorizontalAlignment="Center"
+                           FontSize="{DynamicResource GridFontSize}" ToolTip.Tip="Current cell. Formulas refer to cells by column letter and row number, e.g. A1." />
+                <TextBlock Grid.Column="1" Text="fx" FontStyle="Italic" Margin="8,0" VerticalAlignment="Center"
+                           Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" FontSize="{DynamicResource GridFontSize}" />
+                <TextBox Grid.Column="2" x:Name="FormulaBar" Classes="formulaBar"
+                         IsEnabled="{Binding HasCurrentCell}"
+                         FontSize="{DynamicResource GridFontSize}" FontFamily="{DynamicResource GridFontFamily}"
+                         MinHeight="0" Padding="5,2" VerticalContentAlignment="Center"
+                         ToolTip.Tip="Type text, or a formula starting with = (e.g. =PROPER(TRIM(A1))). Enter to accept, Esc to cancel." />
             </Grid>
         </Border>
 

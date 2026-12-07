@@ -6,10 +6,24 @@ namespace MagicCSV.App.ViewModels;
 /// One grid row. Cells are exposed through an indexer so columns can be created
 /// dynamically with bindings like "[0]", "[1]", ... The underlying list is shared
 /// with the <see cref="Core.CsvDocument"/>, so edits flow straight into the model.
+/// The indexer is the cell's text as typed (a formula stays "=LEFT(A1,3)"); <see cref="Display"/>
+/// is what the cell shows (the formula's result).
 /// </summary>
-public sealed partial class RowViewModel(List<string> cells, Action<RowViewModel, int, string, string> onCellChanged) : ObservableObject
+public sealed partial class RowViewModel : ObservableObject
 {
-    public List<string> Cells { get; } = cells;
+    private readonly Action<RowViewModel, int, string, string> _onCellChanged;
+
+    public RowViewModel(List<string> cells, Action<RowViewModel, int, string, string> onCellChanged, Func<int, int, string>? display = null)
+    {
+        Cells = cells;
+        _onCellChanged = onCellChanged;
+        Display = new CellDisplay(this, display);
+    }
+
+    public List<string> Cells { get; }
+
+    /// <summary>What each cell shows, bound as "Display[0]", "Display[1]", ...</summary>
+    public CellDisplay Display { get; }
 
     /// <summary>
     /// Zero-based position of this row in the document (file order). Differs from the grid
@@ -33,7 +47,8 @@ public sealed partial class RowViewModel(List<string> cells, Action<RowViewModel
             var old = Cells[column];
             Cells[column] = value;
             OnPropertyChanged("Item[]");
-            onCellChanged(this, column, old, value);
+            Display.Refresh();
+            _onCellChanged(this, column, old, value);
         }
     }
 
@@ -44,8 +59,26 @@ public sealed partial class RowViewModel(List<string> cells, Action<RowViewModel
             return;
         Cells[column] = value;
         OnPropertyChanged("Item[]");
+        Display.Refresh();
     }
 
     /// <summary>Raise after the column layout changes so bindings re-read their cell.</summary>
+    public void Refresh()
+    {
+        OnPropertyChanged("Item[]");
+        Display.Refresh();
+    }
+}
+
+/// <summary>
+/// The displayed values of a row's cells: a formula's result, or the cell's own text.
+/// Read-only; editing goes through the row's indexer.
+/// </summary>
+public sealed class CellDisplay(RowViewModel row, Func<int, int, string>? display) : ObservableObject
+{
+    public string this[int column] =>
+        display is null || column >= row.Cells.Count ? row[column] : display(row.SourceIndex, column);
+
+    /// <summary>Makes bindings re-read the displayed values (after any change a formula might depend on).</summary>
     public void Refresh() => OnPropertyChanged("Item[]");
 }
