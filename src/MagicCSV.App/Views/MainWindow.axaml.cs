@@ -211,15 +211,62 @@ public partial class MainWindow : Window
     {
         if (_vm is null || column >= _vm.Columns.Count) return;
 
-        var (values, allowed) = _vm.GetFilterValues(column);
-        var panel = new ColumnFilterPanel(_vm.Columns[column], values, allowed, _vm.ViewState.SortDirectionOf(column));
+        var info = _vm.GetFilterValues(column);
+        var panel = new ColumnFilterPanel(_vm.Columns[column], info.Values, info.Allowed, _vm.ViewState.SortDirectionOf(column),
+            info.Filter, info.IsNumeric);
         var flyout = new Flyout { Content = panel, Placement = PlacementMode.BottomEdgeAlignedLeft };
 
         panel.Closed += (_, _) => flyout.Hide();
         panel.SortRequested += direction => _vm.SortBy(column, direction);
+        panel.ConditionFilterRequested += choice => Dispatcher.UIThread.Post(() => ShowConditionFilter(column, choice, info));
         panel.FilterRequested += selected => _vm.SetFilter(column, selected);
         flyout.Opened += (_, _) => panel.FocusSearch();
         flyout.ShowAt(anchor);
+    }
+
+    /// <summary>Handles a pick from the Text Filters / Number Filters submenu, opening the matching dialog.</summary>
+    private async void ShowConditionFilter(int column, FilterMenuChoice choice, MainViewModel.ColumnFilterInfo info)
+    {
+        if (_vm is null || column >= _vm.Columns.Count) return;
+
+        ColumnFilter? filter;
+        switch (choice)
+        {
+            case FilterMenuChoice.AboveAverage:
+                filter = new AverageFilter(Above: true);
+                break;
+            case FilterMenuChoice.BelowAverage:
+                filter = new AverageFilter(Above: false);
+                break;
+            case FilterMenuChoice.Top10:
+                filter = await new Top10Dialog().ShowDialog<TopFilter?>(this);
+                break;
+            default:
+                var preset = choice switch
+                {
+                    FilterMenuChoice.Between => ConditionFilter.Between("", ""),
+                    FilterMenuChoice.Custom when info.Filter is ConditionFilter existing => existing,
+                    FilterMenuChoice.Custom => new ConditionFilter(new FilterCondition(FilterOperator.Equals, "")),
+                    _ => new ConditionFilter(new FilterCondition(choice switch
+                    {
+                        FilterMenuChoice.DoesNotEqual => FilterOperator.DoesNotEqual,
+                        FilterMenuChoice.BeginsWith => FilterOperator.BeginsWith,
+                        FilterMenuChoice.EndsWith => FilterOperator.EndsWith,
+                        FilterMenuChoice.Contains => FilterOperator.Contains,
+                        FilterMenuChoice.DoesNotContain => FilterOperator.DoesNotContain,
+                        FilterMenuChoice.GreaterThan => FilterOperator.GreaterThan,
+                        FilterMenuChoice.GreaterThanOrEqual => FilterOperator.GreaterThanOrEqual,
+                        FilterMenuChoice.LessThan => FilterOperator.LessThan,
+                        FilterMenuChoice.LessThanOrEqual => FilterOperator.LessThanOrEqual,
+                        _ => FilterOperator.Equals,
+                    }, "")),
+                };
+                filter = await new CustomFilterDialog(_vm.Columns[column], info.Values, preset).ShowDialog<ConditionFilter?>(this);
+                break;
+        }
+
+        if (filter is not null)
+            _vm.SetFilter(column, filter);
     }
 
     // ----- Auto-fit -----

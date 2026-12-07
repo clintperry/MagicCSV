@@ -1,9 +1,18 @@
 using Avalonia.Controls;
 using Avalonia.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
+using Avalonia.Controls.Primitives;
 using MagicCSV.Core;
 
 namespace MagicCSV.App.Views;
+
+/// <summary>The items in the Text Filters / Number Filters submenu.</summary>
+public enum FilterMenuChoice
+{
+    Equals, DoesNotEqual, BeginsWith, EndsWith, Contains, DoesNotContain,
+    GreaterThan, GreaterThanOrEqual, LessThan, LessThanOrEqual, Between,
+    Top10, AboveAverage, BelowAverage, Custom,
+}
 
 /// <summary>One value in a column's filter list.</summary>
 public sealed partial class FilterItem(string value, bool isChecked) : ObservableObject
@@ -28,9 +37,11 @@ public partial class ColumnFilterPanel : UserControl
     /// <summary>Design-time constructor.</summary>
     public ColumnFilterPanel() : this("Column", [], null, null) { }
 
-    public ColumnFilterPanel(string columnName, IReadOnlyList<string> values, IReadOnlySet<string>? allowed, SortDirection? sort)
+    public ColumnFilterPanel(string columnName, IReadOnlyList<string> values, IReadOnlySet<string>? allowed, SortDirection? sort,
+        ColumnFilter? currentFilter = null, bool isNumeric = false)
     {
         InitializeComponent();
+        BuildConditionMenu(isNumeric, currentFilter);
 
         foreach (var v in values)
         {
@@ -68,10 +79,52 @@ public partial class ColumnFilterPanel : UserControl
     /// <summary>Raised with the values to show, or null to clear the filter.</summary>
     public event Action<IReadOnlyCollection<string>?>? FilterRequested;
 
+    /// <summary>Raised when an item in the Text Filters / Number Filters submenu is picked.</summary>
+    public event Action<FilterMenuChoice>? ConditionFilterRequested;
+
     /// <summary>Raised when the panel is done (any button) so the host can close it.</summary>
     public event EventHandler? Closed;
 
     public void FocusSearch() => SearchBox.Focus();
+
+    /// <summary>Excel's submenu: Text Filters for text columns, Number Filters for numeric ones.</summary>
+    private void BuildConditionMenu(bool isNumeric, ColumnFilter? current)
+    {
+        ConditionFiltersText.Text = isNumeric ? "Number Filters" : "Text Filters";
+        ConditionCheck.IsVisible = current is ConditionFilter or TopFilter or AverageFilter;
+
+        (string Header, FilterMenuChoice Choice)?[] entries = isNumeric
+            ?
+            [
+                ("Equals…", FilterMenuChoice.Equals), ("Does Not Equal…", FilterMenuChoice.DoesNotEqual), null,
+                ("Greater Than…", FilterMenuChoice.GreaterThan), ("Greater Than Or Equal To…", FilterMenuChoice.GreaterThanOrEqual),
+                ("Less Than…", FilterMenuChoice.LessThan), ("Less Than Or Equal To…", FilterMenuChoice.LessThanOrEqual),
+                ("Between…", FilterMenuChoice.Between), null,
+                ("Top 10…", FilterMenuChoice.Top10), ("Above Average", FilterMenuChoice.AboveAverage), ("Below Average", FilterMenuChoice.BelowAverage), null,
+                ("Custom Filter…", FilterMenuChoice.Custom),
+            ]
+            :
+            [
+                ("Equals…", FilterMenuChoice.Equals), ("Does Not Equal…", FilterMenuChoice.DoesNotEqual), null,
+                ("Begins With…", FilterMenuChoice.BeginsWith), ("Ends With…", FilterMenuChoice.EndsWith), null,
+                ("Contains…", FilterMenuChoice.Contains), ("Does Not Contain…", FilterMenuChoice.DoesNotContain), null,
+                ("Custom Filter…", FilterMenuChoice.Custom),
+            ];
+
+        var menu = new MenuFlyout { Placement = PlacementMode.RightEdgeAlignedTop };
+        foreach (var entry in entries)
+        {
+            if (entry is not { } e)
+            {
+                menu.Items.Add(new Separator());
+                continue;
+            }
+            var item = new MenuItem { Header = e.Header };
+            item.Click += (_, _) => Finish(() => ConditionFilterRequested?.Invoke(e.Choice));
+            menu.Items.Add(item);
+        }
+        ConditionFiltersButton.Flyout = menu;
+    }
 
     private void Finish(Action? action)
     {

@@ -37,6 +37,15 @@
         <Button x:Name="ClearSortButton" Classes="menu" Content="Clear sort" />
         <Separator Margin="0,2" />
         <Button x:Name="ClearFilterButton" Classes="menu" />
+        <!-- Excel's "Text Filters" / "Number Filters" submenu. -->
+        <Button x:Name="ConditionFiltersButton" Classes="menu" HorizontalContentAlignment="Stretch">
+            <Grid ColumnDefinitions="*,Auto,Auto">
+                <TextBlock x:Name="ConditionFiltersText" Text="Text Filters" VerticalAlignment="Center" />
+                <TextBlock x:Name="ConditionCheck" Grid.Column="1" Text="✓" IsVisible="False" FontWeight="SemiBold" VerticalAlignment="Center"
+                           ToolTip.Tip="A text or number filter is applied" />
+                <TextBlock Grid.Column="2" Text="›" FontWeight="SemiBold" Margin="10,0,2,0" VerticalAlignment="Center" />
+            </Grid>
+        </Button>
         <TextBox x:Name="SearchBox" PlaceholderText="Search" Margin="0,4,0,2" />
         <Border BorderThickness="1" CornerRadius="2" Padding="4,2"
                 BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}">

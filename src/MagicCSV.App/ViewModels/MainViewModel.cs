@@ -414,21 +414,54 @@ public partial class MainViewModel : ViewModelBase
         };
     }
 
-    /// <summary>Values to offer in a column's filter dropdown, plus which of them are currently shown.</summary>
-    public (IReadOnlyList<string> Values, IReadOnlySet<string>? Allowed) GetFilterValues(int column)
+    /// <summary>Everything a column's filter dropdown needs.</summary>
+    /// <param name="Values">Distinct values for the checklist (from rows passing the other columns' filters).</param>
+    /// <param name="Allowed">Values currently shown, or null when the column isn't filtered.</param>
+    /// <param name="Filter">The column's current filter, or null.</param>
+    /// <param name="IsNumeric">True when most values are numbers, so the dropdown offers Number Filters instead of Text Filters.</param>
+    public sealed record ColumnFilterInfo(IReadOnlyList<string> Values, IReadOnlySet<string>? Allowed, ColumnFilter? Filter, bool IsNumeric);
+
+    /// <summary>Values to offer in a column's filter dropdown, which of them are shown, and the current filter.</summary>
+    public ColumnFilterInfo GetFilterValues(int column)
     {
-        var values = ViewState.DistinctValues(DisplayRows(), column);
-        IReadOnlySet<string>? allowed = ViewState.Filters.TryGetValue(column, out var set) ? set : null;
-        return (values, allowed);
+        var rows = DisplayRows();
+        var values = ViewState.DistinctValues(rows, column);
+        ViewState.Filters.TryGetValue(column, out var filter);
+
+        IReadOnlySet<string>? allowed = filter switch
+        {
+            null => null,
+            ValueListFilter list => list.Allowed,
+            _ => PassingValues(rows, column, filter, values),
+        };
+
+        var nonBlank = values.Where(v => !string.IsNullOrWhiteSpace(v)).ToList();
+        bool numeric = nonBlank.Count > 0 && nonBlank.Count(v => CellValueComparer.IsNumber(v)) * 2 > nonBlank.Count;
+        return new ColumnFilterInfo(values, allowed, filter, numeric);
+    }
+
+    private static HashSet<string> PassingValues(IReadOnlyList<IReadOnlyList<string>> rows, int column, ColumnFilter filter, IEnumerable<string> values)
+    {
+        var test = filter.Prepare(rows.Select(r => column < r.Count ? r[column] : string.Empty).ToList());
+        return values.Where(test).ToHashSet(StringComparer.Ordinal);
     }
 
     /// <summary>Filters a column to the given values, or clears its filter when null.</summary>
-    public void SetFilter(int column, IEnumerable<string>? allowed)
+    public void SetFilter(int column, IEnumerable<string>? allowed) =>
+        SetFilter(column, allowed is null ? null : new ValueListFilter(allowed));
+
+    /// <summary>Applies any column filter (checklist, condition, top 10, average), or clears it when null.</summary>
+    public void SetFilter(int column, ColumnFilter? filter)
     {
         if (column < 0 || column >= Columns.Count) return;
-        ViewState.SetFilter(column, allowed);
+        ViewState.SetFilter(column, filter);
         RefreshView();
-        StatusText = ViewState.HasFilters ? $"Showing {RowSummary}" : "Filter cleared";
+        StatusText = filter switch
+        {
+            null => ViewState.HasFilters ? $"Filter cleared. Showing {RowSummary}" : "Filter cleared",
+            ValueListFilter => $"Showing {RowSummary}",
+            _ => $"{Columns[column]} {filter.Describe()}: showing {RowSummary}",
+        };
     }
 
     /// <summary>Rebuilds <see cref="Rows"/> from the document using the current filters and sort.</summary>

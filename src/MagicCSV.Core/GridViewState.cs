@@ -16,10 +16,10 @@ public sealed record SortSpec(int Column, SortDirection Direction);
 /// </summary>
 public sealed class GridViewState
 {
-    private readonly Dictionary<int, HashSet<string>> _filters = [];
+    private readonly Dictionary<int, ColumnFilter> _filters = [];
 
-    /// <summary>Allowed values per filtered column.</summary>
-    public IReadOnlyDictionary<int, HashSet<string>> Filters => _filters;
+    /// <summary>The filter on each filtered column.</summary>
+    public IReadOnlyDictionary<int, ColumnFilter> Filters => _filters;
 
     public SortSpec? Sort { get; set; }
 
@@ -29,8 +29,8 @@ public sealed class GridViewState
     public GridViewState Clone()
     {
         var copy = new GridViewState { Sort = Sort };
-        foreach (var (column, allowed) in _filters)
-            copy._filters[column] = new HashSet<string>(allowed, StringComparer.Ordinal);
+        foreach (var (column, filter) in _filters)
+            copy._filters[column] = filter; // filters are immutable records
         return copy;
     }
 
@@ -38,8 +38,8 @@ public sealed class GridViewState
     public void CopyFrom(GridViewState other)
     {
         _filters.Clear();
-        foreach (var (column, allowed) in other._filters)
-            _filters[column] = new HashSet<string>(allowed, StringComparer.Ordinal);
+        foreach (var (column, filter) in other._filters)
+            _filters[column] = filter;
         Sort = other.Sort;
     }
     public bool IsActive => HasFilters || Sort is not null;
@@ -49,12 +49,29 @@ public sealed class GridViewState
     public SortDirection? SortDirectionOf(int column) => Sort?.Column == column ? Sort.Direction : null;
 
     /// <summary>Shows only rows whose value in <paramref name="column"/> is one of <paramref name="allowed"/>. Null clears.</summary>
-    public void SetFilter(int column, IEnumerable<string>? allowed)
+    public void SetFilter(int column, IEnumerable<string>? allowed) =>
+        SetFilter(column, allowed is null ? null : new ValueListFilter(allowed));
+
+    /// <summary>Sets any kind of filter on a column (value list, condition, top 10, average). Null clears.</summary>
+    public void SetFilter(int column, ColumnFilter? filter)
     {
-        if (allowed is null)
+        if (filter is null)
             _filters.Remove(column);
         else
-            _filters[column] = new HashSet<string>(allowed, StringComparer.Ordinal);
+            _filters[column] = filter;
+    }
+
+    /// <summary>The cell tests for every filtered column, prepared against the current data.</summary>
+    public IReadOnlyDictionary<int, Func<string, bool>> PrepareFilters(IReadOnlyList<IReadOnlyList<string>> rows)
+    {
+        var prepared = new Dictionary<int, Func<string, bool>>();
+        foreach (var (column, filter) in _filters)
+        {
+            var values = new string[rows.Count];
+            for (int i = 0; i < rows.Count; i++) values[i] = CellText(rows[i], column);
+            prepared[column] = filter.Prepare(values);
+        }
+        return prepared;
     }
 
     public void ClearFilters() => _filters.Clear();
@@ -65,14 +82,14 @@ public sealed class GridViewState
         Sort = null;
     }
 
-    /// <summary>True if the row passes every filter (optionally ignoring one column's filter).</summary>
-    public bool Passes(IReadOnlyList<string> row, int? exceptColumn = null)
+    /// <summary>True if the row passes every prepared filter (optionally ignoring one column's filter).</summary>
+    public static bool Passes(IReadOnlyList<string> row, IReadOnlyDictionary<int, Func<string, bool>> prepared, int? exceptColumn = null)
     {
-        foreach (var (column, allowed) in _filters)
+        foreach (var (column, test) in prepared)
         {
             if (column == exceptColumn)
                 continue;
-            if (!allowed.Contains(CellText(row, column)))
+            if (!test(CellText(row, column)))
                 return false;
         }
         return true;
@@ -81,9 +98,10 @@ public sealed class GridViewState
     /// <summary>Indices of the rows to show, in display order.</summary>
     public int[] Apply(IReadOnlyList<IReadOnlyList<string>> rows)
     {
+        var prepared = PrepareFilters(rows);
         var indices = new List<int>(rows.Count);
         for (int i = 0; i < rows.Count; i++)
-            if (Passes(rows[i]))
+            if (Passes(rows[i], prepared))
                 indices.Add(i);
 
         if (Sort is not null)
@@ -105,9 +123,10 @@ public sealed class GridViewState
     /// </summary>
     public IReadOnlyList<string> DistinctValues(IReadOnlyList<IReadOnlyList<string>> rows, int column)
     {
+        var prepared = PrepareFilters(rows);
         var set = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in rows)
-            if (Passes(row, exceptColumn: column))
+            if (Passes(row, prepared, exceptColumn: column))
                 set.Add(CellText(row, column));
 
         var list = set.ToList();
@@ -134,8 +153,8 @@ public sealed class GridViewState
     {
         var old = _filters.ToList();
         _filters.Clear();
-        foreach (var (column, allowed) in old)
-            _filters[map(column)] = allowed;
+        foreach (var (column, filter) in old)
+            _filters[map(column)] = filter;
         if (Sort is not null)
             Sort = Sort with { Column = map(Sort.Column) };
     }
@@ -183,6 +202,9 @@ public sealed class CellValueComparer : IComparer<string>
         int text = string.Compare(x, y, CultureInfo.CurrentCulture, CompareOptions.IgnoreCase);
         return text != 0 ? text : string.CompareOrdinal(x, y);
     }
+
+    /// <summary>True if the text reads as a number (the same rule sorting uses).</summary>
+    public static bool IsNumber(string? s) => s is not null && TryNumber(s, out _);
 
     private static bool TryNumber(string s, out double value) =>
         double.TryParse(s.Trim(), NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out value);
