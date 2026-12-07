@@ -59,6 +59,9 @@
                 <MenuItem Header="AutoFit _Column Width" Click="OnAutoFitColumnClick" />
                 <MenuItem Header="AutoFit _All Columns" Click="OnAutoFitAllClick" />
             </MenuItem>
+            <MenuItem Header="_Help">
+                <MenuItem Header="_About MagicCSV" Click="OnAboutClick" />
+            </MenuItem>
         </Menu>
 
         <Border DockPanel.Dock="Bottom" Padding="8,4"

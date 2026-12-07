@@ -1,0 +1,121 @@
+<Window x:Class="MagicCSV.App.Views.AboutWindow"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:v="using:MagicCSV.App.Views"
+        xmlns:f="using:MagicCSV.Core.Formulas"
+        x:DataType="v:AboutWindow"
+        Title="About MagicCSV" Width="560" SizeToContent="Height" MaxHeight="720"
+        CanResize="False" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
+        Icon="/Assets/magiccsv.ico">
+
+    <!-- Same look as ProtoSim's About window: header with app tile, uppercase section
+         headers, rounded cards and a footer with the license and an accent Close button. -->
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="AboutSecondaryText" Color="#5F5F5F" />
+                    <SolidColorBrush x:Key="AboutCardBackground" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="AboutCardStroke" Color="#E0E0E0" />
+                    <SolidColorBrush x:Key="AboutAccent" Color="#6D3FE0" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="AboutSecondaryText" Color="#C8C8C8" />
+                    <SolidColorBrush x:Key="AboutCardBackground" Color="#2B2B2B" />
+                    <SolidColorBrush x:Key="AboutCardStroke" Color="#3D3D3D" />
+                    <SolidColorBrush x:Key="AboutAccent" Color="#B89CFF" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Window.Styles>
+        <Style Selector="TextBlock.pageTitle"><Setter Property="FontSize" Value="24" /><Setter Property="FontWeight" Value="SemiBold" /></Style>
+        <Style Selector="TextBlock.sectionHeader"><Setter Property="FontSize" Value="12" /><Setter Property="FontWeight" Value="SemiBold" /><Setter Property="Foreground" Value="{DynamicResource AboutSecondaryText}" /></Style>
+        <Style Selector="TextBlock.caption"><Setter Property="FontSize" Value="12" /><Setter Property="Foreground" Value="{DynamicResource AboutSecondaryText}" /></Style>
+        <Style Selector="Border.card">
+            <Setter Property="Background" Value="{DynamicResource AboutCardBackground}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AboutCardStroke}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="16" />
+        </Style>
+        <Style Selector="PathIcon"><Setter Property="Width" Value="14" /><Setter Property="Height" Value="14" /></Style>
+    </Window.Styles>
+
+    <DockPanel Margin="24,20,24,20">
+        <!-- Header -->
+        <Grid DockPanel.Dock="Top" Margin="0,0,0,16" ColumnDefinitions="Auto,*">
+            <Border Width="56" Height="56" CornerRadius="12" Margin="0,0,16,0" VerticalAlignment="Top" ClipToBounds="True">
+                <Image Source="/Assets/magiccsv-256.png" Width="56" Height="56" />
+            </Border>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                <TextBlock Text="MagicCSV" Classes="pageTitle" />
+                <TextBlock Classes="caption" Margin="0,2,0,0">
+                    <Run Text="Version" /> <Run Text="{Binding Version, Mode=OneWay}" />
+                </TextBlock>
+                <TextBlock TextWrapping="Wrap" Margin="0,8,0,0" Foreground="{DynamicResource AboutSecondaryText}"
+                           Text="A fast CSV editor with an Excel-like grid: fill handle, filters and sorting, text to columns, formulas and undo." />
+            </StackPanel>
+        </Grid>
+
+        <!-- Buttons -->
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,16,0,0">
+            <Button DockPanel.Dock="Right" Content="Close" IsDefault="True" IsCancel="True" Click="OnClose"
+                    Classes="accent" Padding="20,6" MinWidth="96" HorizontalContentAlignment="Center" />
+            <TextBlock Text="MIT License" Classes="caption" VerticalAlignment="Center" />
+        </DockPanel>
+
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+                <TextBlock Text="FEATURES" Classes="sectionHeader" Margin="0,0,0,8" />
+                <Border Classes="card" Padding="0">
+                    <ItemsControl ItemsSource="{Binding Features}" Margin="0,4">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="v:AboutFeature">
+                                <Grid Margin="14,8" ColumnDefinitions="Auto,*">
+                                    <PathIcon Data="{Binding Icon}" VerticalAlignment="Top" Margin="0,2,12,0"
+                                              Foreground="{DynamicResource AboutAccent}" />
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                                        <TextBlock Text="{Binding Description}" Classes="caption" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Border>
+
+                <TextBlock Classes="sectionHeader" Margin="0,16,0,8">
+                    <Run Text="FORMULAS (" /><Run Text="{Binding FormulaCount, Mode=OneWay}" /><Run Text=")" />
+                </TextBlock>
+                <Border Classes="card" Padding="0">
+                    <ItemsControl ItemsSource="{Binding Formulas}" Margin="0,4">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="f:FunctionHelp">
+                                <StackPanel Margin="14,6">
+                                    <TextBlock Text="{Binding Signature}" FontWeight="SemiBold" FontFamily="Cascadia Mono, Consolas, Menlo, monospace" FontSize="12" />
+                                    <TextBlock Text="{Binding Description}" Classes="caption" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Border>
+                <TextBlock Classes="caption" TextWrapping="Wrap" Margin="0,8,0,0"
+                           Text="Start a cell with = to write a formula, e.g. =UPPER(A2) or =SUBSTITUTE(B2, &quot;-&quot;, &quot; &quot;)." />
+
+                <TextBlock Text="SYSTEM" Classes="sectionHeader" Margin="0,16,0,8" />
+                <Border Classes="card" Padding="14,10">
+                    <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="16" RowSpacing="4">
+                        <TextBlock Text="Runtime" Classes="caption" />
+                        <TextBlock Grid.Column="1" Text="{Binding Runtime}" TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="1" Text="Operating system" Classes="caption" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding OperatingSystem}" TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="2" Text="Settings file" Classes="caption" />
+                        <SelectableTextBlock Grid.Row="2" Grid.Column="1" Text="{Binding SettingsPath}" TextWrapping="Wrap" />
+                    </Grid>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

@@ -6,6 +6,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>MagicCSV</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>1.0.0</Version>
+    <Product>MagicCSV</Product>
+    <Company>MagicCSV</Company>
+    <Copyright>Copyright (c) 2026 clintperry</Copyright>
     <ApplicationIcon>Assets\magiccsv.ico</ApplicationIcon>
   </PropertyGroup>
 

@@ -815,5 +815,7 @@ public partial class MainWindow : Window
         if (refocusGrid) Grid.Focus();
     }
 
+    private async void OnAboutClick(object? sender, RoutedEventArgs e) => await new AboutWindow().ShowDialog(this);
+
     private void OnExitClick(object? sender, RoutedEventArgs e) => Close();
 }
