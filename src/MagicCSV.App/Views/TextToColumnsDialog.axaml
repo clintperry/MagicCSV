@@ -1,0 +1,65 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="MagicCSV.App.Views.TextToColumnsDialog"
+        Title="Convert Text to Columns"
+        Width="620" Height="560"
+        MinWidth="480" MinHeight="420"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False">
+    <DockPanel Margin="16">
+        <TextBlock x:Name="IntroText" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,10" />
+
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,12,0,0">
+            <Button x:Name="OkButton" Content="Split" MinWidth="80" Classes="accent" IsDefault="True" HorizontalContentAlignment="Center" />
+            <Button x:Name="CancelButton" Content="Cancel" MinWidth="80" IsCancel="True" HorizontalContentAlignment="Center" />
+        </StackPanel>
+
+        <StackPanel DockPanel.Dock="Top" Spacing="8">
+            <StackPanel Orientation="Horizontal" Spacing="16">
+                <RadioButton x:Name="DelimitedRadio" GroupName="mode" Content="Delimited" IsChecked="True" />
+                <RadioButton x:Name="FixedRadio" GroupName="mode" Content="Fixed width" />
+            </StackPanel>
+
+            <StackPanel x:Name="DelimitedPanel" Spacing="6">
+                <WrapPanel>
+                    <CheckBox x:Name="TabBox" Content="Tab" Margin="0,0,14,0" />
+                    <CheckBox x:Name="SemicolonBox" Content="Semicolon" Margin="0,0,14,0" />
+                    <CheckBox x:Name="CommaBox" Content="Comma" IsChecked="True" Margin="0,0,14,0" />
+                    <CheckBox x:Name="SpaceBox" Content="Space" Margin="0,0,14,0" />
+                    <CheckBox x:Name="OtherBox" Content="Other:" Margin="0,0,6,0" />
+                    <TextBox x:Name="OtherText" Width="48" MaxLength="4" VerticalAlignment="Center" />
+                </WrapPanel>
+                <StackPanel Orientation="Horizontal" Spacing="16">
+                    <CheckBox x:Name="ConsecutiveBox" Content="Treat consecutive delimiters as one" />
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock Text="Text qualifier" VerticalAlignment="Center" />
+                        <ComboBox x:Name="QualifierBox" SelectedIndex="0" MinWidth="80">
+                            <ComboBoxItem Content="&quot;" />
+                            <ComboBoxItem Content="'" />
+                            <ComboBoxItem Content="{}{none}" />
+                        </ComboBox>
+                    </StackPanel>
+                </StackPanel>
+            </StackPanel>
+
+            <StackPanel x:Name="FixedPanel" Spacing="4" IsVisible="False">
+                <TextBlock Text="Break after character positions (comma separated), e.g. 3, 8" />
+                <TextBox x:Name="BreaksText" PlaceholderText="3, 8" />
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" Spacing="16">
+                <CheckBox x:Name="TrimBox" Content="Trim spaces" />
+                <CheckBox x:Name="SplitHeaderBox" Content="Also split the header" />
+            </StackPanel>
+
+            <TextBlock Text="Preview" FontWeight="SemiBold" Margin="0,6,0,0" />
+        </StackPanel>
+
+        <Border BorderThickness="1" CornerRadius="3"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+                <Grid x:Name="PreviewGrid" Margin="4" />
+            </ScrollViewer>
+        </Border>
+    </DockPanel>
+</Window>

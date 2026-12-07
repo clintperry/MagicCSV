@@ -7,9 +7,20 @@ namespace MagicCSV.App.ViewModels;
 /// dynamically with bindings like "[0]", "[1]", ... The underlying list is shared
 /// with the <see cref="Core.CsvDocument"/>, so edits flow straight into the model.
 /// </summary>
-public sealed class RowViewModel(List<string> cells, Action onChanged) : ObservableObject
+public sealed partial class RowViewModel(List<string> cells, Action onChanged) : ObservableObject
 {
     public List<string> Cells { get; } = cells;
+
+    /// <summary>
+    /// Zero-based position of this row in the document (file order). Differs from the grid
+    /// position when the view is filtered or sorted.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RowNumber))]
+    public partial int SourceIndex { get; set; }
+
+    /// <summary>One-based row number shown in the row header, like a spreadsheet.</summary>
+    public int RowNumber => SourceIndex + 1;
 
     public string this[int column]
     {
