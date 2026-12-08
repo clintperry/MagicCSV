@@ -33,7 +33,9 @@ dotnet publish src/MagicCSV.App -p:PublishProfile=osx-arm64   # artifacts/publis
 bash tools/package-macos-app.sh artifacts/publish/osx-arm64 dist 1.0.0
 ```
 
-The `.app` bundle and disk image are created on macOS; the packaging script uses the macOS `sips`, `iconutil`, and `hdiutil` tools. The shared publish settings are in `src/MagicCSV.App/Properties/PublishProfiles/SingleFile.targets`. On first launch the native Skia and HarfBuzz libraries are unpacked to a per-user cache, so the first start is slightly slower than later ones.
+The `win-x64`, `linux-x64`, and `osx-arm64` profiles are in `src/MagicCSV.App/Properties/PublishProfiles`. In Visual Studio, right-click `MagicCSV.App` and choose **Publish**. Each profile contains its own settings without imports so it can also be evaluated independently by the Publish page. `PublishDir` (CLI) and `PublishUrl` (Visual Studio) point to the same output folder. After changing profiles outside Visual Studio, close the Publish tab and reload the project before reopening it. Native debug symbols are excluded by a target in `MagicCSV.App.csproj`.
+
+On first launch the native Skia and HarfBuzz libraries are unpacked to a per-user cache, so the first start is slightly slower than later ones. The `.app` bundle and disk image are created on macOS; the packaging script uses the macOS `sips`, `iconutil`, and `hdiutil` tools.
 
 The **Release** GitHub Actions workflow builds all three platforms. Run it from the Actions tab to download the builds as artifacts, or push a tag such as `v1.0.0` to attach them to a GitHub release. On Linux, run `chmod +x` on the downloaded executable. The macOS `.dmg` contains `MagicCSV.app`; drag the app to Applications to install it. The macOS app targets Apple Silicon and is not signed or notarized, so on first launch use right-click > Open to approve it in Gatekeeper.
 

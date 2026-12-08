@@ -11,6 +11,7 @@
     <Company>MagicCSV</Company>
     <Copyright>Copyright (c) 2026 clintperry</Copyright>
     <ApplicationIcon>Assets\magiccsv.ico</ApplicationIcon>
+    <Platforms>AnyCPU;x64</Platforms>
   </PropertyGroup>
 
   <ItemGroup>
@@ -30,6 +31,16 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\MagicCSV.Core\MagicCSV.Core.csproj" />
+	<ProjectReference Include="..\MagicCSV.Core\MagicCSV.Core.csproj" />
+  </ItemGroup>
+
+  <Target Name="ExcludeNativeSymbolsFromPublish" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(PublishSingleFile)' == 'true'">
+	<ItemGroup>
+	  <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb'" />
+	</ItemGroup>
+  </Target>
+
+  <ItemGroup>
+	<Folder Include="Properties\PublishProfiles\" />
   </ItemGroup>
 </Project>
