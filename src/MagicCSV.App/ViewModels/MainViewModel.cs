@@ -698,7 +698,7 @@ public partial class MainViewModel : ViewModelBase
     /// Pastes a tab/newline separated block (the format Excel and most spreadsheets put
     /// on the clipboard) starting at the given cell, growing the sheet if needed.
     /// </summary>
-    public void PasteBlock(int startRow, int startColumn, string text)
+    public void PasteBlock(int startRow, int startColumn, string text, bool restoreCopiedFormulas = true)
     {
         if (string.IsNullOrEmpty(text) || startRow < 0 || startColumn < 0) return;
 
@@ -707,7 +707,7 @@ public partial class MainViewModel : ViewModelBase
 
         // Pasting what we copied: paste the cells as typed (formulas, with references moved
         // to the new position) rather than the results that went on the clipboard.
-        if (_copied is { } copied && copied.Text.TrimEnd('\r', '\n') == text.TrimEnd('\r', '\n'))
+        if (restoreCopiedFormulas && _copied is { } copied && copied.Text.TrimEnd('\r', '\n') == text.TrimEnd('\r', '\n'))
         {
             int targetSource = startRow < Rows.Count ? Rows[startRow].SourceIndex : _allRows.Count + (startRow - Rows.Count);
             int dRow = targetSource - copied.SourceRow, dCol = startColumn - copied.Column;
@@ -868,6 +868,8 @@ public partial class MainViewModel : ViewModelBase
         RememberCopy(text, [row], [column]);
         return text;
     }
+
+    public bool HasCopiedFormulas => _copied is not null;
 
     private void RememberCopy(string text, IReadOnlyList<int> rows, IReadOnlyList<int> columns)
     {

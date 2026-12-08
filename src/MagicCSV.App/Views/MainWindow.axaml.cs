@@ -31,6 +31,7 @@ public partial class MainWindow : Window
         Sheet.FilterButtonClicked += column => ShowColumnMenu(column);
         Sheet.ColumnHeaderMenuRequested += ShowColumnHeaderMenu;
         Sheet.RowHeaderMenuRequested += ShowRowHeaderMenu;
+        Sheet.CellMenuRequested += ShowCellMenu;
         Sheet.FillRequested += (row, column, targetRow, targetColumn, mode) => _vm?.FillRange(row, column, targetRow, targetColumn, mode);
         Sheet.FillDownRequested += (row, column, mode) => _vm?.FillDown(row, column, mode);
 
@@ -209,6 +210,70 @@ public partial class MainWindow : Window
         return item;
     }
 
+    /// <summary>Right-click on a cell for common spreadsheet editing actions.</summary>
+    private void ShowCellMenu(int row, int column)
+    {
+        if (_vm is not { } vm) return;
+
+        bool singleCell = Sheet.IsSingleCell;
+        bool hasData = SelectedDataRows().Count > 0 && SelectedDataColumns().Count > 0;
+        var menu = new ContextMenu
+        {
+            Items =
+            {
+                Item("Cu_t", async () => await CopySelectionAsync(cut: true), enabled: singleCell || hasData, gesture: "Ctrl+X"),
+                Item("_Copy", async () => await CopySelectionAsync(cut: false), gesture: "Ctrl+C"),
+                Item("_Paste", async () => await PasteSelectionAsync(), gesture: "Ctrl+V"),
+                new MenuItem
+                {
+                    Header = "Paste _Special",
+                    Items =
+                    {
+                        Item("_Values", async () => await PasteSelectionAsync(restoreCopiedFormulas: false)),
+                        Item("_Formulas", async () => await PasteSelectionAsync(), enabled: vm.HasCopiedFormulas),
+                    },
+                },
+                new Separator(),
+                Item("Clear Co_ntents", () =>
+                {
+                    if (singleCell) vm.SetCell(row, column, string.Empty);
+                    else vm.ClearCells(SelectedDataRows(), SelectedDataColumns());
+                }, enabled: singleCell || hasData),
+            },
+        };
+        menu.Open(Sheet);
+    }
+
+    private async Task CopySelectionAsync(bool cut)
+    {
+        if (_vm is not { } vm || Clipboard is not { } clipboard) return;
+
+        if (Sheet.IsSingleCell)
+        {
+            int row = Sheet.ActiveRow, column = Sheet.ActiveColumn;
+            await clipboard.SetTextAsync(vm.CopyCell(row, column));
+            if (cut) vm.SetCell(row, column, string.Empty);
+            else vm.StatusText = $"Copied {vm.CurrentCellName}";
+            return;
+        }
+
+        var rows = SelectedDataRows();
+        var columns = SelectedDataColumns();
+        await clipboard.SetTextAsync(vm.CopyText(rows, columns));
+        if (cut) vm.ClearCells(rows, columns);
+        else vm.StatusText = $"Copied {rows.Count} × {columns.Count} cells";
+    }
+
+    private async Task PasteSelectionAsync(bool restoreCopiedFormulas = true)
+    {
+        if (_vm is not { } vm || Clipboard is not { } clipboard) return;
+        var text = await clipboard.TryGetTextAsync();
+        if (text is null) return;
+
+        var (top, left, _, _) = Sheet.Selection;
+        vm.PasteBlock(top, left, text, restoreCopiedFormulas);
+    }
+
     /// <summary>Right-click on a column header: the column options Excel offers that make sense for CSV.</summary>
     private void ShowColumnHeaderMenu(int column)
     {
@@ -363,28 +428,15 @@ public partial class MainWindow : Window
             if (Sheet.IsSingleCell) _vm.SetCell(row, column, string.Empty);
             else _vm.ClearCells(SelectedDataRows(), SelectedDataColumns());
         }
-        else if (command && e.Key is Key.C or Key.X && Clipboard is { } clip)
+        else if (command && e.Key is Key.C or Key.X && Clipboard is not null)
         {
             e.Handled = true;
-            if (Sheet.IsSingleCell)
-            {
-                await clip.SetTextAsync(_vm.CopyCell(row, column));
-                if (e.Key == Key.X) _vm.SetCell(row, column, string.Empty);
-                return;
-            }
-            var rows = SelectedDataRows();
-            var columns = SelectedDataColumns();
-            await clip.SetTextAsync(_vm.CopyText(rows, columns));
-            if (e.Key == Key.X) _vm.ClearCells(rows, columns);
-            else _vm.StatusText = $"Copied {rows.Count} × {columns.Count} cells";
+            await CopySelectionAsync(cut: e.Key == Key.X);
         }
-        else if (command && e.Key == Key.V && Clipboard is { } pasteFrom)
+        else if (command && e.Key == Key.V && Clipboard is not null)
         {
             e.Handled = true;
-            var (top, left, _, _) = Sheet.Selection;
-            var text = await pasteFrom.TryGetTextAsync();
-            if (text is not null)
-                _vm.PasteBlock(top, left, text);
+            await PasteSelectionAsync();
         }
     }
 

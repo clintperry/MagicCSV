@@ -121,6 +121,9 @@ public sealed class SheetView : Control
     /// <summary>A row header was right-clicked (the row is selected, or it was already).</summary>
     public event Action<int>? RowHeaderMenuRequested;
 
+    /// <summary>A cell was right-clicked (the cell is selected, or it was already).</summary>
+    public event Action<int, int>? CellMenuRequested;
+
     /// <summary>The fill handle was dragged from a cell to another in the same row or column.</summary>
     public event Action<int, int, int, int, FillMode>? FillRequested;
 
@@ -809,6 +812,7 @@ public sealed class SheetView : Control
                 {
                     int row = RowAt(p.Y), column = ColumnAt(p.X);
                     if (row < top || row > bottom || column < left || column > right) SelectCell(row, column);
+                    CellMenuRequested?.Invoke(row, column);
                     break;
                 }
             }
