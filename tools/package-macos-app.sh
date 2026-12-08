@@ -23,8 +23,6 @@ fi
 mkdir -p "$output_dir"
 app="$output_dir/MagicCSV.app"
 workdir=$(mktemp -d)
-iconset="$workdir/AppIcon.iconset"
-mkdir -p "$iconset"
 trap 'rm -rf "$workdir"' EXIT
 
 rm -rf "$app"
@@ -32,13 +30,14 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$publish_dir/MagicCSV" "$app/Contents/MacOS/MagicCSV"
 chmod 755 "$app/Contents/MacOS/MagicCSV"
 
-icon="$PWD/src/MagicCSV.App/Assets/magiccsv-macos-256.png"
-for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" "$icon" --out "$iconset/icon_${size}x${size}.png" >/dev/null
-  double_size=$((size * 2))
-  sips -z "$double_size" "$double_size" "$icon" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
+icon="$PWD/src/MagicCSV.App/Assets/AppIcon.icon"
+actool --compile "$app/Contents/Resources" \
+  --platform macosx \
+  --minimum-deployment-target 10.15 \
+  --app-icon AppIcon \
+  --output-partial-info-plist "$workdir/PartialInfo.plist" \
+  --errors --warnings --notices \
+  "$icon"
 
 short_version=${version%%-*}
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -51,6 +50,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key>
   <string>MagicCSV</string>
   <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIconName</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>com.clintperry.magiccsv</string>

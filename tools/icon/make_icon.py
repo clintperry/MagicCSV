@@ -17,7 +17,6 @@ for y in range(S):
         px[x, y] = col + (255,)
 mask = Image.new("L", (S, S), 0)
 if macos_app_icon:
-    # Leave the rounded mask to macOS to avoid a visible edge halo.
     ImageDraw.Draw(mask).rectangle((0, 0, S - 1, S - 1), fill=255)
 else:
     ImageDraw.Draw(mask).rounded_rectangle((40, 40, S - 40, S - 40), radius=210, fill=255)
@@ -30,7 +29,7 @@ ImageDraw.Draw(hl).ellipse((-200, -620, S + 200, 420), fill=(255, 255, 255, 38))
 icon = Image.alpha_composite(icon, Image.composite(hl, Image.new("RGBA", (S, S)), mask))
 
 # Sheet card with shadow.
-card = (190, 270, 760, 830)
+card = (150, 230, 820, 860)
 shadow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
 ImageDraw.Draw(shadow).rounded_rectangle((card[0] + 10, card[1] + 26, card[2] + 10, card[3] + 26), radius=64, fill=(30, 10, 80, 110))
 icon = Image.alpha_composite(icon, shadow.filter(ImageFilter.GaussianBlur(24)))
@@ -92,6 +91,7 @@ icon = sparkle(icon, 640, 150, 48, (255, 255, 255, 235))
 import os
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 if macos_app_icon:
+    icon.resize((1024, 1024), Image.LANCZOS).save("magiccsv-macos-1024.png")
     icon.resize((256, 256), Image.LANCZOS).save("magiccsv-macos-256.png")
 else:
     icon.save("magiccsv-1024.png")

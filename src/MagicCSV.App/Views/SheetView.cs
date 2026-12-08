@@ -34,6 +34,7 @@ public sealed class SheetView : Control
     private const double FillHandleSize = 5;
     private const double FilterButtonSize = 15;
     private const double CellPadding = 6;
+    private const double CellDragThreshold = 4;
     private const int WheelRows = 3;
 
     private static readonly Geometry Chevron = Geometry.Parse("M0,0 L8,0 L4,4.5 Z");
@@ -77,9 +78,11 @@ public sealed class SheetView : Control
         public int Column { get; } = column;
         public int TargetRow { get; set; } = row;
         public int TargetColumn { get; set; } = column;
+        public Point StartPoint { get; init; }
         public double StartX { get; init; }
         public double StartWidth { get; init; }
         public Point LastPoint { get; set; }
+        public bool HasMoved { get; set; }
     }
 
     public SheetView()
@@ -907,7 +910,7 @@ public sealed class SheetView : Control
 
     private void StartDrag(DragKind kind, int row, int column, Point p, PointerPressedEventArgs e)
     {
-        _drag = new Drag(kind, row, column) { LastPoint = p };
+        _drag = new Drag(kind, row, column) { StartPoint = p, LastPoint = p };
         e.Pointer.Capture(this);
         _scrollTimer.Start();
         InvalidateVisual();
@@ -936,6 +939,12 @@ public sealed class SheetView : Control
         if (_drag is not { } drag) return;
         var area = CellArea;
         var p = drag.LastPoint;
+        if (drag.Kind == DragKind.Cells && !drag.HasMoved)
+        {
+            double dx = p.X - drag.StartPoint.X, dy = p.Y - drag.StartPoint.Y;
+            if (dx * dx + dy * dy < CellDragThreshold * CellDragThreshold) return;
+            drag.HasMoved = true;
+        }
         // Past an edge, use the last cell in view (auto-scroll moves further).
         var clamped = new Point(Math.Clamp(p.X, area.Left + 1, Math.Max(area.Left + 1, area.Right - 1)),
                                 Math.Clamp(p.Y, area.Top + 1, Math.Max(area.Top + 1, area.Bottom - 1)));
