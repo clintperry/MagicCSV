@@ -6,29 +6,52 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         mc:Ignorable="d" d:DesignWidth="1000" d:DesignHeight="640"
         x:Class="MagicCSV.App.Views.MainWindow"
-        x:DataType="vm:MainViewModel"
+        x:DataType="vm:MainWindowViewModel"
         Icon="/Assets/magiccsv.ico"
         Width="1100" Height="700"
         Title="{Binding Title}">
 
     <Design.DataContext>
-        <vm:MainViewModel />
+        <vm:MainWindowViewModel />
     </Design.DataContext>
 
     <DockPanel>
+        <ScrollViewer DockPanel.Dock="Top" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+            <ItemsControl ItemsSource="{Binding Documents}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Orientation="Horizontal" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:DocumentTabViewModel">
+                        <StackPanel Orientation="Horizontal">
+                            <ToggleButton Content="{Binding Header}" IsChecked="{Binding IsActive}" />
+                            <Button Content="×" Command="{Binding CloseCommand}" IsEnabled="{Binding CanClose}"
+                                    ToolTip.Tip="Save this document and wait for active operations before closing its tab." />
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+
+        <DockPanel DockPanel.Dock="Bottom" DataContext="{Binding ActiveDocument}">
         <Menu x:Name="MainMenu" DockPanel.Dock="Top">
             <MenuItem Header="_File">
                 <MenuItem x:Name="NewMenuItem" Header="_New" Command="{Binding NewCommand}" />
                 <MenuItem x:Name="OpenMenuItem" Header="_Open…" Command="{Binding OpenCommand}" />
                 <Separator />
-                <MenuItem x:Name="SaveMenuItem" Header="_Save" Command="{Binding SaveCommand}" />
-                <MenuItem x:Name="SaveAsMenuItem" Header="Save _As…" Command="{Binding SaveAsCommand}" />
+                <MenuItem x:Name="SaveMenuItem" Header="_Save" Command="{Binding SaveCommand}" IsEnabled="{Binding IsEditable}" />
+                <MenuItem x:Name="SaveAsMenuItem" Header="Save _As…" Command="{Binding SaveAsCommand}" IsEnabled="{Binding IsEditable}" />
                 <MenuItem Header="Save _Formulas in File" ToggleType="CheckBox" IsChecked="{Binding SaveFormulas}"
+                          IsEnabled="{Binding IsEditable}"
                           ToolTip.Tip="On: formula cells are saved as formulas (=LEFT(A1,3)). Off: they are saved as their results, which other programs can read." />
                 <Separator />
                 <MenuItem Header="E_xit" Click="OnExitClick" />
             </MenuItem>
-            <MenuItem Header="_Edit">
+            <MenuItem Header="_Edit" IsEnabled="{Binding IsEditable}">
+                <MenuItem Header="_Find and Replace…" Click="OnFindReplaceClick" />
+                <Separator />
                 <MenuItem x:Name="UndoMenuItem" Header="{Binding UndoHeader}" Command="{Binding UndoCommand}" />
                 <MenuItem x:Name="RedoMenuItem" Header="{Binding RedoHeader}" Command="{Binding RedoCommand}" />
                 <Separator />
@@ -40,7 +63,9 @@
                 <MenuItem Header="Insert Column _Right" Command="{Binding InsertColumnRightCommand}" />
                 <MenuItem Header="Delete _Column" Command="{Binding DeleteColumnCommand}" />
             </MenuItem>
-            <MenuItem Header="_Data">
+            <MenuItem Header="_Data" IsEnabled="{Binding IsEditable}">
+                <MenuItem Header="_Sort…" Click="OnSortClick" />
+                <Separator />
                 <MenuItem Header="Sort _A to Z" Command="{Binding SortAscendingCommand}" />
                 <MenuItem Header="Sort _Z to A" Command="{Binding SortDescendingCommand}" />
                 <MenuItem Header="C_lear Sort" Command="{Binding ClearSortCommand}" IsEnabled="{Binding HasSort}" />
@@ -57,8 +82,8 @@
             <MenuItem Header="_View">
                 <MenuItem Header="_Font…" Click="OnFontClick" />
                 <Separator />
-                <MenuItem Header="AutoFit _Column Width" Click="OnAutoFitColumnClick" />
-                <MenuItem Header="AutoFit _All Columns" Click="OnAutoFitAllClick" />
+                <MenuItem Header="AutoFit _Column Width" Click="OnAutoFitColumnClick" IsEnabled="{Binding IsEditable}" />
+                <MenuItem Header="AutoFit _All Columns" Click="OnAutoFitAllClick" IsEnabled="{Binding IsEditable}" />
             </MenuItem>
             <MenuItem Header="_Help">
                 <MenuItem Header="_About MagicCSV" Click="OnAboutClick" />
@@ -86,6 +111,7 @@
                            Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" FontSize="{DynamicResource GridFontSize}" />
                 <TextBox Grid.Column="2" x:Name="FormulaBar" Classes="formulaBar"
                          IsEnabled="{Binding HasCurrentCell}"
+                         IsReadOnly="{Binding IsFormulaBarReadOnly}"
                          FontSize="{DynamicResource GridFontSize}" FontFamily="{DynamicResource GridFontFamily}"
                          MinHeight="0" Padding="5,2" VerticalContentAlignment="Center"
                          ToolTip.Tip="Type text, or a formula starting with = (e.g. =PROPER(TRIM(A1))). Enter to accept, Esc to cancel." />
@@ -99,5 +125,6 @@
             <!-- Inline formula help (function list and argument tip), shown under the cell editor or formula bar. -->
             <Popup x:Name="FormulaPopup" />
         </Panel>
+        </DockPanel>
     </DockPanel>
 </Window>

@@ -21,7 +21,7 @@ public partial class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             var window = new MainWindow();
-            window.DataContext = new MainViewModel(new FileDialogService(window));
+            window.DataContext = new MainWindowViewModel(new FileDialogService(window));
             desktop.MainWindow = window;
         }
 

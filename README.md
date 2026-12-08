@@ -43,9 +43,9 @@ The **Release** GitHub Actions workflow builds all three platforms. Run it from 
 - Start typing to replace a cell, F2 to edit in place, Esc to cancel
 - Delete / Backspace clears the current cell
 - Ctrl/Cmd+C, X, V copy, cut and paste; pasting a tab-separated block (e.g. from Excel) fills a range and grows the sheet
-- Ctrl/Cmd+N, O, S, Shift+S for New, Open, Save, Save As
+- Ctrl/Cmd+N creates a new tab; Ctrl/Cmd+O opens a CSV in its own tab. Each tab keeps its own edits, filters, and undo history. Save a tab before closing it. Ctrl/Cmd+S and Shift+S save and Save As for the active tab.
 - Ctrl/Cmd+Z undoes, Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z redoes (also in the Edit menu). Undo covers cell edits, paste, cut, delete, fills, Text to Columns, row and column inserts/deletes, and Apply Sort to File (up to 200 steps). While a cell is being edited, Ctrl+Z undoes typing in that cell.
-- Edit menu: insert or delete rows and columns
+- Edit menu: insert or delete rows and columns; Find and Replace supports regular-expression search, capture-group replacements (`$1`, `$2`, …), and case sensitivity options.
 
 ## Spreadsheet features
 
@@ -56,6 +56,7 @@ The **Release** GitHub Actions workflow builds all three platforms. Run it from 
 - **Auto-fit columns**: double-click a column header divider to fit the column to its contents. With all cells selected, the same double-click fits every column (also View > AutoFit All Columns).
 - **Context menus**: right-click a cell for Cut, Copy, Paste, Paste Special (Values or Formulas), and Clear Contents; right-click a column header for Cut, Copy, Paste, Insert Column Left/Right, Delete Column, Clear Contents, Sort, Filter, Rename Header, Column Width, AutoFit, Hide and Unhide; right-click a row header for Cut, Copy, Paste, Insert Rows Above/Below, Delete Rows and Clear Contents. Cell actions apply to the current selection, and data changes can be undone.
 - **Sort and filter**: every column header has a dropdown with Sort A to Z / Z to A and a searchable checklist of the column's values. The dropdown also has Excel's **Text Filters** (Equals, Does Not Equal, Begins With, Ends With, Contains, Does Not Contain) or, for numeric columns, **Number Filters** (Equals, Does Not Equal, Greater/Less Than (Or Equal To), Between, Top 10, Above/Below Average), plus a **Custom Filter** dialog with two conditions joined by And/Or. Text matching ignores case and supports `*` and `?` wildcards. Sorting and filtering only change the view: saving always writes every row in the original order. Use Data > Apply Sort to File to reorder the rows permanently.
+- **Advanced sort and regex**: Data > Sort adds priority-ordered multi-column sorting. Custom text filters support regular-expression match and non-match. Edit > Find and Replace replaces matches across cells, supports capture groups such as `$1`, and offers case-sensitive or case-insensitive matching. Regex evaluation has a short timeout to keep pathological patterns from blocking the app.
 - **Text to Columns** (Data menu): split a column by delimiters (tab, semicolon, comma, space, other; optional text qualifier and "treat consecutive delimiters as one") or at fixed character positions, with a live preview. New columns are inserted to the right, so nothing is overwritten.
 - **Display font** (View > Font…): choose the grid font family and size. Defaults to a compact 12px Inter, and the choice is saved to `settings.json` in the user's app-data folder (`%APPDATA%\MagicCSV` on Windows).
 
@@ -77,3 +78,5 @@ Type `=` in a cell to write an Excel-style formula. The cell shows the result; F
 **Saving.** A CSV file can't tell a formula from text, and other programs reading it expect values, so by default each formula cell is **saved as its result** (like Excel's "Save as CSV"); the formulas stay in the open document until you close it. Turn on **File > Save Formulas in File** to write the formulas themselves (`=LEFT(A1,3)`) instead, so they come back when you reopen the file in MagicCSV. **Data > Convert Formulas to Values** replaces every formula with its result in the sheet (undoable).
 
 Opening a file auto-detects comma, semicolon, tab or pipe delimiters, and saving keeps the detected delimiter.
+
+Files 8 MiB or larger use a streaming index and load cell values on demand into a bounded cache; the grid still renders only visible cells. This low-memory mode is read-only, so editing, sorting and filtering are disabled for those files.

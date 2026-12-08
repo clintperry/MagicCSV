@@ -64,6 +64,20 @@ public class ColumnFilterTests
     }
 
     [Fact]
+    public void Regex_conditions_match_case_insensitively()
+    {
+        Assert.True(Test(FilterOperator.MatchesRegex, @"^item-\d+$", "ITEM-42"));
+        Assert.False(Test(FilterOperator.MatchesRegex, @"^item-\d+$", "item-x"));
+        Assert.True(Test(FilterOperator.DoesNotMatchRegex, @"^item-\d+$", "item-x"));
+    }
+
+    [Fact]
+    public void Invalid_regex_condition_is_rejected_when_prepared()
+    {
+        Assert.ThrowsAny<ArgumentException>(() => new FilterCondition(FilterOperator.MatchesRegex, "[").Build());
+    }
+
+    [Fact]
     public void Between_is_inclusive()
     {
         var between = ConditionFilter.Between("5", "10").Prepare([]);

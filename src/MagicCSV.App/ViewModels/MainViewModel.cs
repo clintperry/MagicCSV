@@ -6,14 +6,20 @@ using CommunityToolkit.Mvvm.Input;
 using MagicCSV.App.Services;
 using MagicCSV.Core;
 using MagicCSV.Core.Formulas;
+using System.Text.RegularExpressions;
 
 namespace MagicCSV.App.ViewModels;
 
-public partial class MainViewModel : ViewModelBase
+public partial class MainViewModel : ViewModelBase, IDisposable
 {
+    private const long LargeFileThreshold = 8 * 1024 * 1024;
+
     private readonly IFileDialogService? _files;
     private CsvDocument _document = CsvDocument.CreateEmpty(columns: 1, rows: 0);
+    private CsvFileIndex? _largeFile;
     private IStorageFile? _currentFile;
+    private readonly HashSet<int> _largeRowsLoading = [];
+    private readonly HashSet<int> _largeRowsFailed = [];
 
     /// <summary>Every row in document (file) order. <see cref="Rows"/> is the filtered/sorted view of these.</summary>
     private readonly List<RowViewModel> _allRows = [];
@@ -84,6 +90,12 @@ public partial class MainViewModel : ViewModelBase
     /// <summary>Raised when a file is opened or a new sheet started, so the view can reset column widths.</summary>
     public event EventHandler? DocumentLoaded;
 
+    /// <summary>Raised by the workspace when a new document tab should be created.</summary>
+    public Action? NewDocumentRequested { get; set; }
+
+    /// <summary>Raised by the workspace when a file should be opened in a new tab.</summary>
+    public Func<IStorageFile, Task>? OpenDocumentRequested;
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(Title))]
     public partial string FileName { get; set; } = "Untitled.csv";
@@ -91,6 +103,26 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(Title))]
     public partial bool IsDirty { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsLargeFile { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsBusy { get; set; }
+
+    public bool IsEditable => !IsLargeFile && !IsBusy;
+    public bool IsFormulaBarReadOnly => !IsEditable;
+
+    partial void OnIsLargeFileChanged(bool value) => NotifyEditabilityChanged();
+    partial void OnIsBusyChanged(bool value) => NotifyEditabilityChanged();
+
+    private void NotifyEditabilityChanged()
+    {
+        OnPropertyChanged(nameof(IsEditable));
+        OnPropertyChanged(nameof(IsFormulaBarReadOnly));
+        UndoCommand.NotifyCanExecuteChanged();
+        RedoCommand.NotifyCanExecuteChanged();
+    }
 
     [ObservableProperty]
     public partial int SelectedRowIndex { get; set; } = -1;
@@ -113,28 +145,35 @@ public partial class MainViewModel : ViewModelBase
     };
 
     public int RowCount => Rows.Count;
-    public int TotalRowCount => _allRows.Count;
+    public int TotalRowCount => _largeFile?.RowCount ?? _allRows.Count;
     public int ColumnCount => Columns.Count;
 
     /// <summary>"20 rows" or, when filtered, "5 of 20 rows".</summary>
-    public string RowSummary => Rows.Count == _allRows.Count
-        ? $"{_allRows.Count} rows"
-        : $"{Rows.Count} of {_allRows.Count} rows";
+    public string RowSummary => IsLargeFile
+        ? $"{TotalRowCount:N0} rows (read-only)"
+        : Rows.Count == _allRows.Count ? $"{_allRows.Count} rows" : $"{Rows.Count} of {_allRows.Count} rows";
 
     public bool HasFilters => ViewState.HasFilters;
-    public bool HasSort => ViewState.Sort is not null;
+    public bool HasSort => ViewState.HasSort;
 
     [RelayCommand]
-    private void New() => LoadDocument(CsvDocument.CreateEmpty(columns: 1, rows: 0), null);
+    private void New()
+    {
+        if (NewDocumentRequested is { } requested)
+            requested();
+        else
+            LoadDocument(CsvDocument.CreateEmpty(columns: 1, rows: 0), null);
+    }
 
     // ----- Undo / redo -----
 
-    private bool CanUndo() => _undo.CanUndo;
-    private bool CanRedo() => _undo.CanRedo;
+    private bool CanUndo() => IsEditable && _undo.CanUndo;
+    private bool CanRedo() => IsEditable && _undo.CanRedo;
 
     [RelayCommand(CanExecute = nameof(CanUndo))]
     private void Undo()
     {
+        if (!IsEditable) return;
         EndCellEdit();
         var description = _undo.UndoDescription;
         if (_undo.Undo()) StatusText = $"Undid {description}";
@@ -143,6 +182,7 @@ public partial class MainViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanRedo))]
     private void Redo()
     {
+        if (!IsEditable) return;
         EndCellEdit();
         var description = _undo.RedoDescription;
         if (_undo.Redo()) StatusText = $"Redid {description}";
@@ -283,22 +323,69 @@ public partial class MainViewModel : ViewModelBase
         var file = await _files.OpenCsvAsync();
         if (file is null) return;
 
+        if (OpenDocumentRequested is { } requested)
+        {
+            await requested(file);
+            return;
+        }
+
+        await OpenFileAsync(file);
+    }
+
+    /// <summary>Loads a selected file into this document; workspaces call this on a fresh tab.</summary>
+    public async Task<bool> OpenFileAsync(IStorageFile file)
+    {
+        Stream? stream = null;
         try
         {
-            await using var stream = await file.OpenReadAsync();
+            stream = await file.OpenReadAsync();
+            if (stream.CanSeek && stream.Length >= LargeFileThreshold)
+            {
+                StatusText = $"Indexing {file.Name} for low-memory viewing...";
+                CsvFileIndex? index = null;
+                try
+                {
+                    index = await CsvFileIndex.CreateAsync(stream);
+                }
+                catch (NotSupportedException)
+                {
+                    stream.Position = 0;
+                }
+
+                if (index is not null)
+                {
+                    LoadLargeFile(index, file);
+                    stream = null;
+                    StatusText = $"Opened {file.Name} in low-memory read-only mode";
+                    return true;
+                }
+            }
+
             var doc = await CsvDocument.LoadAsync(stream);
             LoadDocument(doc, file);
             StatusText = $"Opened {file.Name}";
+            return true;
         }
         catch (Exception ex)
         {
             StatusText = $"Could not open {file.Name}: {ex.Message}";
+            return false;
+        }
+        finally
+        {
+            if (stream is not null)
+                await stream.DisposeAsync();
         }
     }
 
     [RelayCommand]
     private async Task SaveAsync()
     {
+        if (!IsEditable)
+        {
+            StatusText = IsLargeFile ? "Large files are read-only in low-memory mode." : "Wait for the current operation to finish.";
+            return;
+        }
         if (_currentFile is null)
         {
             await SaveAsAsync();
@@ -310,6 +397,11 @@ public partial class MainViewModel : ViewModelBase
     [RelayCommand]
     private async Task SaveAsAsync()
     {
+        if (!IsEditable)
+        {
+            StatusText = IsLargeFile ? "Large files are read-only in low-memory mode." : "Wait for the current operation to finish.";
+            return;
+        }
         if (_files is null) return;
         var file = await _files.SaveCsvAsync(FileName);
         if (file is null) return;
@@ -353,7 +445,7 @@ public partial class MainViewModel : ViewModelBase
         if (index < 0 || index >= Columns.Count || Columns.Count == 1) return;
         _document.RemoveColumn(index);
         Columns.RemoveAt(index);
-        bool viewAffected = ViewState.IsFiltered(index) || ViewState.Sort?.Column == index;
+        bool viewAffected = ViewState.IsFiltered(index) || ViewState.Sorts.Any(sort => sort.Column == index);
         ViewState.ColumnRemoved(index);
         RefreshAfterColumnChange();
         if (viewAffected) RefreshView();
@@ -410,6 +502,7 @@ public partial class MainViewModel : ViewModelBase
     /// <summary>Sorts the view by a column, or clears the sort when <paramref name="direction"/> is null.</summary>
     public void SortBy(int column, SortDirection? direction)
     {
+        if (!IsEditable) return;
         if (direction is not null && (column < 0 || column >= Columns.Count)) return;
         ViewState.Sort = direction is { } d ? new SortSpec(column, d) : null;
         RefreshView();
@@ -419,6 +512,87 @@ public partial class MainViewModel : ViewModelBase
             SortDirection.Descending => $"Sorted by {Columns[column]} (Z → A). The file keeps its original order.",
             _ => "Sort cleared",
         };
+    }
+
+    public void SortBy(IReadOnlyList<SortSpec> sorts)
+    {
+        if (!IsEditable) return;
+        if (sorts.Any(sort => sort.Column < 0 || sort.Column >= Columns.Count) ||
+            sorts.Select(sort => sort.Column).Distinct().Count() != sorts.Count)
+        {
+            StatusText = "Choose one valid, unique column for each sort level.";
+            return;
+        }
+
+        ViewState.SetSorts(sorts);
+        RefreshView();
+        StatusText = sorts.Count == 0
+            ? "Sort cleared"
+            : $"Sorted by {string.Join(", then ", sorts.Select(sort => $"{Columns[sort.Column]} {(sort.Direction == SortDirection.Ascending ? "A to Z" : "Z to A")}"))}. The file keeps its original order.";
+    }
+
+    public async Task<int> ReplaceRegexAsync(string pattern, string replacement, bool ignoreCase)
+    {
+        if (!IsEditable)
+        {
+            StatusText = IsLargeFile ? "Large files are read-only in low-memory mode." : "Wait for the current operation to finish.";
+            return 0;
+        }
+
+        RegexTextReplacer replacer;
+        try
+        {
+            replacer = new RegexTextReplacer(pattern, replacement, ignoreCase);
+        }
+        catch (ArgumentException ex)
+        {
+            StatusText = $"Invalid regular expression: {ex.Message}";
+            return 0;
+        }
+
+        IsBusy = true;
+        StatusText = "Finding and replacing across the document...";
+        try
+        {
+            var changes = await Task.Run(() =>
+            {
+                var result = new List<CellChange>();
+                foreach (var row in _allRows)
+                {
+                    for (int column = 0; column < row.Cells.Count; column++)
+                    {
+                        string oldValue = row.Cells[column];
+                        string newValue = replacer.Replace(oldValue);
+                        if (oldValue != newValue)
+                            result.Add(new CellChange(row.SourceIndex, column, oldValue, newValue));
+                    }
+                }
+                return result;
+            });
+
+            if (changes.Count == 0)
+            {
+                StatusText = "No cells matched the regular expression.";
+                return 0;
+            }
+
+            RecordCells("Find and Replace", () =>
+            {
+                foreach (var change in changes)
+                    _allRows[change.SourceRow][change.Column] = change.NewValue;
+            });
+            StatusText = $"Replaced text in {changes.Count:N0} cells. Undo is available.";
+            return changes.Count;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            StatusText = "Regular expression timed out; no cells were changed.";
+            return 0;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     /// <summary>Everything a column's filter dropdown needs.</summary>
@@ -460,9 +634,30 @@ public partial class MainViewModel : ViewModelBase
     /// <summary>Applies any column filter (checklist, condition, top 10, average), or clears it when null.</summary>
     public void SetFilter(int column, ColumnFilter? filter)
     {
+        if (!IsEditable) return;
         if (column < 0 || column >= Columns.Count) return;
+        ViewState.Filters.TryGetValue(column, out var previous);
         ViewState.SetFilter(column, filter);
-        RefreshView();
+        try
+        {
+            RefreshView();
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            ViewState.SetFilter(column, previous);
+            OnPropertyChanged(nameof(HasFilters));
+            ViewChanged?.Invoke(this, EventArgs.Empty);
+            StatusText = "Regular-expression filter timed out; the previous filter remains.";
+            return;
+        }
+        catch (ArgumentException ex)
+        {
+            ViewState.SetFilter(column, previous);
+            OnPropertyChanged(nameof(HasFilters));
+            ViewChanged?.Invoke(this, EventArgs.Empty);
+            StatusText = $"Invalid filter: {ex.Message}";
+            return;
+        }
         StatusText = filter switch
         {
             null => ViewState.HasFilters ? $"Filter cleared. Showing {RowSummary}" : "Filter cleared",
@@ -492,7 +687,7 @@ public partial class MainViewModel : ViewModelBase
     /// </summary>
     public int FillRange(int row, int column, int targetRow, int targetColumn, FillMode mode)
     {
-        if (!IsCell(row, column) || targetRow < 0 || targetColumn < 0 ||
+        if (!IsEditable || !IsCell(row, column) || targetRow < 0 || targetColumn < 0 ||
             targetRow >= ViewRowCount || targetColumn >= ViewColumnCount) return 0;
         int filled = 0;
         ChangeCells("Fill", Math.Max(row, targetRow), Math.Max(column, targetColumn),
@@ -554,6 +749,7 @@ public partial class MainViewModel : ViewModelBase
     /// </summary>
     public int FillDown(int row, int column, FillMode mode)
     {
+        if (!IsEditable) return row;
         if (!IsCell(row, column)) return row;
         int end = FillSeries.FindFillDownEnd(Rows.Select(r => (IReadOnlyList<string>)r.Cells).ToList(), row, column);
         if (end == row)
@@ -738,20 +934,25 @@ public partial class MainViewModel : ViewModelBase
     // one grows the document to reach it. Grid rows past the data map to the file rows after it.
 
     /// <summary>Rows the grid shows: the (filtered) data rows, then empty rows up to the sheet's last row.</summary>
-    public int ViewRowCount => Rows.Count + Math.Max(0, CsvDocument.MaxRows - _allRows.Count);
+    public int ViewRowCount => _largeFile is { } large
+        ? Math.Max(1, large.RowCount)
+        : Rows.Count + Math.Max(0, CsvDocument.MaxRows - _allRows.Count);
 
     /// <summary>Columns the grid shows (A to XFD).</summary>
     public int ViewColumnCount => CsvDocument.MaxColumns;
 
     /// <summary>The row number shown in a grid row's header (its file row, counting from 1).</summary>
-    public int RowNumberAt(int viewRow) =>
-        viewRow < Rows.Count ? Rows[viewRow].SourceIndex + 1 : _allRows.Count + (viewRow - Rows.Count) + 1;
+    public int RowNumberAt(int viewRow) => _largeFile is not null
+        ? viewRow + 1
+        : viewRow < Rows.Count ? Rows[viewRow].SourceIndex + 1 : _allRows.Count + (viewRow - Rows.Count) + 1;
 
     /// <summary>A column's header text: the CSV header, or the column letter past the data.</summary>
     public string HeaderAt(int column) => column < Columns.Count ? Columns[column] : CsvDocument.ColumnName(column);
 
     /// <summary>What a cell shows (a formula's result); empty past the data.</summary>
-    public string DisplayAt(int row, int column) => IsCell(row, column) ? Rows[row].Display[column] : string.Empty;
+    public string DisplayAt(int row, int column) => _largeFile is not null
+        ? GetCell(row, column)
+        : IsCell(row, column) ? Rows[row].Display[column] : string.Empty;
 
     private bool[]? _columnHasData;
 
@@ -856,7 +1057,51 @@ public partial class MainViewModel : ViewModelBase
         });
     }
 
-    public string GetCell(int row, int column) => IsCell(row, column) ? Rows[row][column] : string.Empty;
+    public string GetCell(int row, int column)
+    {
+        if (_largeFile is { } large)
+        {
+            if (row < 0 || row >= large.RowCount || column < 0 || column >= Columns.Count) return string.Empty;
+            if (large.TryGetCell(row, column, out var value)) return value;
+            RequestLargeRow(large, row);
+            return string.Empty;
+        }
+        return IsCell(row, column) ? Rows[row][column] : string.Empty;
+    }
+
+    private void RequestLargeRow(CsvFileIndex file, int row)
+    {
+        if (_largeRowsFailed.Contains(row)) return;
+        if (_largeRowsLoading.Count >= 128) return;
+        if (!_largeRowsLoading.Add(row)) return;
+        _ = LoadLargeRowAsync(file, row);
+    }
+
+    private async Task LoadLargeRowAsync(CsvFileIndex file, int row)
+    {
+        string? error = null;
+        try
+        {
+            await file.LoadRowAsync(row);
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            _largeRowsLoading.Remove(row);
+            if (!ReferenceEquals(_largeFile, file)) return;
+            if (error is not null)
+            {
+                _largeRowsFailed.Add(row);
+                StatusText = $"Could not read row {row + 1}: {error}";
+            }
+            OnPropertyChanged(nameof(CurrentCellText));
+            SheetChanged?.Invoke(this, EventArgs.Empty);
+        });
+    }
 
     /// <summary>
     /// Text to put on the clipboard for one cell: what the cell shows (a formula's result), like
@@ -884,6 +1129,7 @@ public partial class MainViewModel : ViewModelBase
     /// <summary>Sets a cell; a cell past the data grows the document to reach it.</summary>
     public void SetCell(int row, int column, string value)
     {
+        if (!IsEditable) return;
         value ??= string.Empty;
         if (IsCell(row, column))
         {
@@ -897,8 +1143,9 @@ public partial class MainViewModel : ViewModelBase
             StatusText = $"Not a valid formula ({error}), so it is kept as text.";
     }
 
-    private bool IsCell(int row, int column) =>
-        row >= 0 && row < Rows.Count && column >= 0 && column < Columns.Count;
+    private bool IsCell(int row, int column) => _largeFile is not null
+        ? row >= 0 && row < _largeFile.RowCount && column >= 0 && column < Columns.Count
+        : row >= 0 && row < Rows.Count && column >= 0 && column < Columns.Count;
 
     /// <summary>
     /// Inserts a blank row at a grid position. In the file it goes directly above the row it is
@@ -947,8 +1194,49 @@ public partial class MainViewModel : ViewModelBase
         Touch();
     }
 
+    private void LoadLargeFile(CsvFileIndex index, IStorageFile file)
+    {
+        _largeFile?.Dispose();
+        _largeFile = index;
+        _largeRowsLoading.Clear();
+        _largeRowsFailed.Clear();
+        _document = new CsvDocument { Options = index.Options };
+        _document.Headers.AddRange(index.Headers);
+        _currentFile = file;
+        _formulas = new FormulaEngine(_document);
+        _batch = null;
+        _inCellEdit = false;
+        _copied = null;
+        _hasFormulas = false;
+
+        Columns.Clear();
+        foreach (var header in index.Headers) Columns.Add(header);
+        _allRows.Clear();
+        Rows = [];
+        ViewState.Clear();
+        FileName = file.Name;
+        IsLargeFile = true;
+        _columnHasData = null;
+        SelectedRowIndex = 0;
+        CurrentColumnIndex = 0;
+
+        DocumentLoaded?.Invoke(this, EventArgs.Empty);
+        ColumnsReset?.Invoke(this, EventArgs.Empty);
+        RefreshView();
+        _undo.Clear();
+        IsDirty = false;
+        OnPropertyChanged(nameof(ColumnCount));
+        OnPropertyChanged(nameof(TotalRowCount));
+        OnPropertyChanged(nameof(DelimiterName));
+    }
+
     private void LoadDocument(CsvDocument doc, IStorageFile? file)
     {
+        _largeFile?.Dispose();
+        _largeFile = null;
+        _largeRowsLoading.Clear();
+        _largeRowsFailed.Clear();
+        IsLargeFile = false;
         _document = doc;
         _currentFile = file;
         _formulas = new FormulaEngine(doc);
@@ -975,6 +1263,14 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(ColumnCount));
         OnPropertyChanged(nameof(TotalRowCount));
         OnPropertyChanged(nameof(DelimiterName));
+    }
+
+    public void Dispose()
+    {
+        _largeFile?.Dispose();
+        _largeFile = null;
+        _largeRowsLoading.Clear();
+        _largeRowsFailed.Clear();
     }
 
     private async Task WriteToAsync(IStorageFile file)

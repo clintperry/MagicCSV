@@ -58,6 +58,16 @@ public class GridViewStateTests
     }
 
     [Fact]
+    public void Sorts_by_multiple_columns_in_priority_order()
+    {
+        var state = new GridViewState();
+        state.SetSorts([new SortSpec(0, SortDirection.Ascending), new SortSpec(1, SortDirection.Descending)]);
+
+        Assert.Equal([1, 4, 0, 3, 2], state.Apply(Rows));
+        Assert.Equal(SortDirection.Descending, state.SortDirectionOf(1));
+    }
+
+    [Fact]
     public void DistinctValues_ignores_own_filter_but_respects_others()
     {
         var state = new GridViewState();
@@ -91,6 +101,19 @@ public class GridViewStateTests
 
         state.ColumnRemoved(2);
         Assert.Null(state.Sort);
+    }
+
+    [Fact]
+    public void Column_insert_and_remove_remap_all_sort_levels()
+    {
+        var state = new GridViewState();
+        state.SetSorts([new SortSpec(1, SortDirection.Ascending), new SortSpec(3, SortDirection.Descending)]);
+
+        state.ColumnInserted(2);
+        Assert.Equal([new SortSpec(1, SortDirection.Ascending), new SortSpec(4, SortDirection.Descending)], state.Sorts);
+
+        state.ColumnRemoved(1);
+        Assert.Equal([new SortSpec(3, SortDirection.Descending)], state.Sorts);
     }
 
     [Fact]

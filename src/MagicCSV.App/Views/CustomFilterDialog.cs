@@ -20,6 +20,7 @@ public sealed class CustomFilterDialog : Window
     private readonly AutoCompleteBox _value2;
     private readonly RadioButton _and = new() { Content = "_And", GroupName = "join", IsChecked = true };
     private readonly RadioButton _or = new() { Content = "_Or", GroupName = "join" };
+    private readonly TextBlock _error = new() { IsVisible = false, Foreground = Avalonia.Media.Brushes.IndianRed, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
 
     public CustomFilterDialog() : this("Column", [], new ConditionFilter(new FilterCondition(FilterOperator.Equals, ""))) { }
 
@@ -52,7 +53,7 @@ public sealed class CustomFilterDialog : Window
         var ok = new Button { Content = "OK", MinWidth = 80, IsDefault = true, HorizontalContentAlignment = HorizontalAlignment.Center };
         ok.Classes.Add("accent");
         var cancel = new Button { Content = "Cancel", MinWidth = 80, IsCancel = true, HorizontalContentAlignment = HorizontalAlignment.Center };
-        ok.Click += (_, _) => Close(Result);
+        ok.Click += (_, _) => Accept();
         cancel.Click += (_, _) => Close(null);
 
         var conditions = new Grid { ColumnDefinitions = new ColumnDefinitions("250,*"), RowDefinitions = new RowDefinitions("Auto,Auto,Auto"), ColumnSpacing = 8, RowSpacing = 8 };
@@ -73,7 +74,8 @@ public sealed class CustomFilterDialog : Window
                 new TextBlock { Text = "Show rows where:", FontWeight = FontWeight.SemiBold },
                 new TextBlock { Text = columnName, Margin = new Thickness(8, 0, 0, 0) },
                 conditions,
-                new TextBlock { Text = "Use ? to represent any single character\nUse * to represent any series of characters", Opacity = 0.75, FontSize = 12 },
+                new TextBlock { Text = "Use ? and * as wildcards, or choose a regular-expression condition (case-insensitive).", Opacity = 0.75, FontSize = 12 },
+                _error,
                 new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8, Children = { ok, cancel } },
             },
         };
@@ -90,6 +92,21 @@ public sealed class CustomFilterDialog : Window
                 ? new FilterCondition(Operators[_op2.SelectedIndex - 1], _value2.Text ?? string.Empty)
                 : null;
             return new ConditionFilter(first, second, MatchAll: _and.IsChecked == true);
+        }
+    }
+
+    private void Accept()
+    {
+        var result = Result;
+        try
+        {
+            _ = result.Prepare([]);
+            Close(result);
+        }
+        catch (ArgumentException ex)
+        {
+            _error.Text = $"Invalid regular expression: {ex.Message}";
+            _error.IsVisible = true;
         }
     }
 

@@ -19,6 +19,8 @@ public enum FilterOperator
     DoesNotEndWith,
     Contains,
     DoesNotContain,
+    MatchesRegex,
+    DoesNotMatchRegex,
 }
 
 /// <summary>
@@ -57,6 +59,7 @@ public sealed record FilterCondition(FilterOperator Operator, string Value)
         FilterOperator.Equals, FilterOperator.DoesNotEqual,
         FilterOperator.BeginsWith, FilterOperator.EndsWith,
         FilterOperator.Contains, FilterOperator.DoesNotContain,
+        FilterOperator.MatchesRegex, FilterOperator.DoesNotMatchRegex,
     ];
 
     public static readonly IReadOnlyList<FilterOperator> NumberOperators =
@@ -81,6 +84,8 @@ public sealed record FilterCondition(FilterOperator Operator, string Value)
         FilterOperator.DoesNotEndWith => "does not end with",
         FilterOperator.Contains => "contains",
         FilterOperator.DoesNotContain => "does not contain",
+        FilterOperator.MatchesRegex => "matches regular expression",
+        FilterOperator.DoesNotMatchRegex => "does not match regular expression",
         _ => op.ToString(),
     };
 
@@ -133,6 +138,14 @@ public sealed record FilterCondition(FilterOperator Operator, string Value)
                         _ => cmp <= 0,
                     };
                 };
+            }
+            case FilterOperator.MatchesRegex:
+            case FilterOperator.DoesNotMatchRegex:
+            {
+                var regex = new Regex(value, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline,
+                    TimeSpan.FromMilliseconds(100));
+                bool negate = Operator == FilterOperator.DoesNotMatchRegex;
+                return cell => regex.IsMatch(cell ?? string.Empty) != negate;
             }
             default:
             {

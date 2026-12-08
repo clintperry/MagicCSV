@@ -17,18 +17,33 @@ public sealed record SortSpec(int Column, SortDirection Direction);
 public sealed class GridViewState
 {
     private readonly Dictionary<int, ColumnFilter> _filters = [];
+    private readonly List<SortSpec> _sorts = [];
 
     /// <summary>The filter on each filtered column.</summary>
     public IReadOnlyDictionary<int, ColumnFilter> Filters => _filters;
 
-    public SortSpec? Sort { get; set; }
+    /// <summary>Sort levels in priority order.</summary>
+    public IReadOnlyList<SortSpec> Sorts => _sorts;
+
+    /// <summary>The primary sort, retained for the column-header menu and compatibility.</summary>
+    public SortSpec? Sort
+    {
+        get => _sorts.Count == 0 ? null : _sorts[0];
+        set
+        {
+            _sorts.Clear();
+            if (value is not null) _sorts.Add(value);
+        }
+    }
 
     public bool HasFilters => _filters.Count > 0;
+    public bool HasSort => _sorts.Count > 0;
 
     /// <summary>Copy of the filters and sort, e.g. to restore alongside an undo snapshot.</summary>
     public GridViewState Clone()
     {
-        var copy = new GridViewState { Sort = Sort };
+        var copy = new GridViewState();
+        copy.SetSorts(_sorts);
         foreach (var (column, filter) in _filters)
             copy._filters[column] = filter; // filters are immutable records
         return copy;
@@ -40,13 +55,24 @@ public sealed class GridViewState
         _filters.Clear();
         foreach (var (column, filter) in other._filters)
             _filters[column] = filter;
-        Sort = other.Sort;
+        SetSorts(other._sorts);
     }
-    public bool IsActive => HasFilters || Sort is not null;
+    public bool IsActive => HasFilters || HasSort;
 
     public bool IsFiltered(int column) => _filters.ContainsKey(column);
 
-    public SortDirection? SortDirectionOf(int column) => Sort?.Column == column ? Sort.Direction : null;
+    public SortDirection? SortDirectionOf(int column) =>
+        _sorts.FirstOrDefault(sort => sort.Column == column)?.Direction;
+
+    /// <summary>Replaces all sort levels, keeping the first occurrence of each column.</summary>
+    public void SetSorts(IEnumerable<SortSpec> sorts)
+    {
+        _sorts.Clear();
+        var seen = new HashSet<int>();
+        foreach (var sort in sorts)
+            if (seen.Add(sort.Column))
+                _sorts.Add(sort);
+    }
 
     /// <summary>Shows only rows whose value in <paramref name="column"/> is one of <paramref name="allowed"/>. Null clears.</summary>
     public void SetFilter(int column, IEnumerable<string>? allowed) =>
@@ -79,7 +105,7 @@ public sealed class GridViewState
     public void Clear()
     {
         _filters.Clear();
-        Sort = null;
+        _sorts.Clear();
     }
 
     /// <summary>True if the row passes every prepared filter (optionally ignoring one column's filter).</summary>
@@ -104,8 +130,8 @@ public sealed class GridViewState
             if (Passes(rows[i], prepared))
                 indices.Add(i);
 
-        if (Sort is not null)
-            return SortIndices(rows, indices, Sort);
+        if (HasSort)
+            return SortIndices(rows, indices, _sorts);
         return [.. indices];
     }
 
@@ -113,9 +139,9 @@ public sealed class GridViewState
     /// Row order for the whole table under the current sort, ignoring filters. Used to make a sort permanent.
     /// </summary>
     public int[] SortedOrder(IReadOnlyList<IReadOnlyList<string>> rows) =>
-        Sort is null
+        !HasSort
             ? [.. Enumerable.Range(0, rows.Count)]
-            : SortIndices(rows, [.. Enumerable.Range(0, rows.Count)], Sort);
+            : SortIndices(rows, [.. Enumerable.Range(0, rows.Count)], _sorts);
 
     /// <summary>
     /// The distinct values offered in a column's filter list: values from rows that pass the
@@ -144,8 +170,7 @@ public sealed class GridViewState
     public void ColumnRemoved(int index)
     {
         _filters.Remove(index);
-        if (Sort?.Column == index)
-            Sort = null;
+        _sorts.RemoveAll(sort => sort.Column == index);
         Remap(c => c > index ? c - 1 : c);
     }
 
@@ -155,21 +180,61 @@ public sealed class GridViewState
         _filters.Clear();
         foreach (var (column, filter) in old)
             _filters[map(column)] = filter;
-        if (Sort is not null)
-            Sort = Sort with { Column = map(Sort.Column) };
+        for (int i = 0; i < _sorts.Count; i++)
+            _sorts[i] = _sorts[i] with { Column = map(_sorts[i].Column) };
     }
 
-    private static int[] SortIndices(IReadOnlyList<IReadOnlyList<string>> rows, List<int> indices, SortSpec sort)
-    {
-        // Blanks always go last (like Excel); OrderBy is stable so ties keep file order.
-        var comparer = CellValueComparer.Instance;
-        var filled = indices.Where(i => !string.IsNullOrWhiteSpace(CellText(rows[i], sort.Column)));
-        var blanks = indices.Where(i => string.IsNullOrWhiteSpace(CellText(rows[i], sort.Column)));
+    private readonly record struct SortValue(string Text, bool IsBlank, bool IsNumber, double Number);
 
-        var ordered = sort.Direction == SortDirection.Ascending
-            ? filled.OrderBy(i => CellText(rows[i], sort.Column), comparer)
-            : filled.OrderByDescending(i => CellText(rows[i], sort.Column), comparer);
-        return [.. ordered, .. blanks];
+    private static int[] SortIndices(IReadOnlyList<IReadOnlyList<string>> rows, List<int> indices, IReadOnlyList<SortSpec> sorts)
+    {
+        var keys = new SortValue[rows.Count][];
+        foreach (int rowIndex in indices)
+        {
+            var rowKeys = new SortValue[sorts.Count];
+            for (int level = 0; level < sorts.Count; level++)
+            {
+                string text = CellText(rows[rowIndex], sorts[level].Column);
+                bool isNumber = CellValueComparer.TryNumber(text, out double number);
+                rowKeys[level] = new SortValue(text, string.IsNullOrWhiteSpace(text), isNumber, number);
+            }
+            keys[rowIndex] = rowKeys;
+        }
+
+        var ordered = indices.ToArray();
+        Array.Sort(ordered, (left, right) =>
+        {
+            for (int level = 0; level < sorts.Count; level++)
+            {
+                var x = keys[left][level];
+                var y = keys[right][level];
+                int comparison;
+                if (x.IsBlank || y.IsBlank)
+                    comparison = x.IsBlank.CompareTo(y.IsBlank);
+                else
+                {
+                    comparison = CompareNonBlank(x, y);
+                    if (sorts[level].Direction == SortDirection.Descending)
+                        comparison = -comparison;
+                }
+
+                if (comparison != 0) return comparison;
+            }
+            return left.CompareTo(right);
+        });
+        return ordered;
+    }
+
+    private static int CompareNonBlank(SortValue x, SortValue y)
+    {
+        if (x.IsNumber && y.IsNumber)
+        {
+            int byValue = x.Number.CompareTo(y.Number);
+            return byValue != 0 ? byValue : string.CompareOrdinal(x.Text, y.Text);
+        }
+        if (x.IsNumber != y.IsNumber) return x.IsNumber ? -1 : 1;
+        int text = string.Compare(x.Text, y.Text, CultureInfo.CurrentCulture, CompareOptions.IgnoreCase);
+        return text != 0 ? text : string.CompareOrdinal(x.Text, y.Text);
     }
 
     private static string CellText(IReadOnlyList<string> row, int column) =>
@@ -206,6 +271,6 @@ public sealed class CellValueComparer : IComparer<string>
     /// <summary>True if the text reads as a number (the same rule sorting uses).</summary>
     public static bool IsNumber(string? s) => s is not null && TryNumber(s, out _);
 
-    private static bool TryNumber(string s, out double value) =>
+    internal static bool TryNumber(string s, out double value) =>
         double.TryParse(s.Trim(), NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out value);
 }

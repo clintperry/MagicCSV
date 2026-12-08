@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Globalization;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -18,8 +19,10 @@ namespace MagicCSV.App.Views;
 /// </summary>
 public partial class MainWindow : Window
 {
+    private MainWindowViewModel? _workspace;
     private MainViewModel? _vm;
     private readonly FormulaAssist _formulaAssist;
+    private readonly List<KeyBinding> _documentKeyBindings = [];
 
     public MainWindow()
     {
@@ -59,21 +62,51 @@ public partial class MainWindow : Window
         Sheet.Focus();
     }
 
+    protected override void OnClosed(EventArgs e)
+    {
+        _workspace?.Dispose();
+        base.OnClosed(e);
+    }
+
     protected override void OnDataContextChanged(EventArgs e)
     {
         base.OnDataContextChanged(e);
 
+        if (_workspace is not null)
+            _workspace.PropertyChanged -= OnWorkspacePropertyChanged;
         if (_vm is not null)
             _vm.PropertyChanged -= OnViewModelPropertyChanged;
 
-        _vm = DataContext as MainViewModel;
-        Sheet.ViewModel = _vm;
+        _workspace = DataContext as MainWindowViewModel;
+        if (_workspace is not null)
+            _workspace.PropertyChanged += OnWorkspacePropertyChanged;
 
+        SetActiveDocument(_workspace?.ActiveDocument);
+    }
+
+    private void OnWorkspacePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainWindowViewModel.ActiveDocument))
+            SetActiveDocument(_workspace?.ActiveDocument);
+    }
+
+    private void SetActiveDocument(MainViewModel? document)
+    {
+        if (_vm is not null)
+        {
+            Sheet.CommitEdit(refocus: false);
+            CommitFormulaBar(refocusSheet: false);
+            _vm.PropertyChanged -= OnViewModelPropertyChanged;
+        }
+
+        _vm = document;
+        Sheet.ViewModel = _vm;
         if (_vm is not null)
         {
             _vm.PropertyChanged += OnViewModelPropertyChanged;
             FormulaBar.Text = _vm.CurrentCellText;
         }
+        RegisterShortcuts();
     }
 
     private KeyModifiers CommandModifier =>
@@ -81,6 +114,9 @@ public partial class MainWindow : Window
 
     private void RegisterShortcuts()
     {
+        foreach (var binding in _documentKeyBindings)
+            KeyBindings.Remove(binding);
+        _documentKeyBindings.Clear();
         if (_vm is null) return;
         var cmd = CommandModifier;
 
@@ -88,7 +124,9 @@ public partial class MainWindow : Window
         {
             var gesture = new KeyGesture(key, cmd | extra);
             item.InputGesture = gesture;
-            KeyBindings.Add(new KeyBinding { Gesture = gesture, Command = command });
+            var binding = new KeyBinding { Gesture = gesture, Command = command };
+            KeyBindings.Add(binding);
+            _documentKeyBindings.Add(binding);
         }
 
         Bind(NewMenuItem, _vm.NewCommand, Key.N);
@@ -99,7 +137,9 @@ public partial class MainWindow : Window
         Bind(UndoMenuItem, _vm.UndoCommand, Key.Z);
         Bind(RedoMenuItem, _vm.RedoCommand, Key.Y);
         // Ctrl+Shift+Z also redoes (the macOS / many-apps convention).
-        KeyBindings.Add(new KeyBinding { Gesture = new KeyGesture(Key.Z, cmd | KeyModifiers.Shift), Command = _vm.RedoCommand });
+        var redoBinding = new KeyBinding { Gesture = new KeyGesture(Key.Z, cmd | KeyModifiers.Shift), Command = _vm.RedoCommand };
+        KeyBindings.Add(redoBinding);
+        _documentKeyBindings.Add(redoBinding);
     }
 
     // ----- Display font -----
@@ -139,17 +179,27 @@ public partial class MainWindow : Window
     /// <summary>Opens the Excel style sort/filter dropdown for a column.</summary>
     private void ShowColumnMenu(int column)
     {
-        if (_vm is null || column >= _vm.Columns.Count) return;
+        if (_vm is not { IsEditable: true } vm || column >= vm.Columns.Count) return;
 
-        var info = _vm.GetFilterValues(column);
-        var panel = new ColumnFilterPanel(_vm.Columns[column], info.Values, info.Allowed, _vm.ViewState.SortDirectionOf(column),
+        MainViewModel.ColumnFilterInfo info;
+        try
+        {
+            info = vm.GetFilterValues(column);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            vm.StatusText = "Regular-expression filter timed out while preparing the filter menu.";
+            return;
+        }
+
+        var panel = new ColumnFilterPanel(vm.Columns[column], info.Values, info.Allowed, vm.ViewState.SortDirectionOf(column),
             info.Filter, info.IsNumeric);
         var flyout = new Flyout { Content = panel, Placement = PlacementMode.BottomEdgeAlignedLeft };
 
         panel.Closed += (_, _) => flyout.Hide();
-        panel.SortRequested += direction => _vm.SortBy(column, direction);
+        panel.SortRequested += direction => vm.SortBy(column, direction);
         panel.ConditionFilterRequested += choice => Dispatcher.UIThread.Post(() => ShowConditionFilter(column, choice, info));
-        panel.FilterRequested += selected => _vm.SetFilter(column, selected);
+        panel.FilterRequested += selected => vm.SetFilter(column, selected);
         flyout.Opened += (_, _) => panel.FocusSearch();
         flyout.Closed += (_, _) => Sheet.Focus();
         flyout.ShowAt(Sheet.HeaderAnchor(column));
@@ -158,7 +208,7 @@ public partial class MainWindow : Window
     /// <summary>Handles a pick from the Text Filters / Number Filters submenu, opening the matching dialog.</summary>
     private async void ShowConditionFilter(int column, FilterMenuChoice choice, MainViewModel.ColumnFilterInfo info)
     {
-        if (_vm is null || column >= _vm.Columns.Count) return;
+        if (_vm is null || !_vm.IsEditable || column >= _vm.Columns.Count) return;
 
         ColumnFilter? filter;
         switch (choice)
@@ -213,7 +263,7 @@ public partial class MainWindow : Window
     /// <summary>Right-click on a cell for common spreadsheet editing actions.</summary>
     private void ShowCellMenu(int row, int column)
     {
-        if (_vm is not { } vm) return;
+        if (_vm is not { IsEditable: true } vm) return;
 
         bool singleCell = Sheet.IsSingleCell;
         bool hasData = SelectedDataRows().Count > 0 && SelectedDataColumns().Count > 0;
@@ -277,7 +327,7 @@ public partial class MainWindow : Window
     /// <summary>Right-click on a column header: the column options Excel offers that make sense for CSV.</summary>
     private void ShowColumnHeaderMenu(int column)
     {
-        if (_vm is not { } vm) return;
+        if (_vm is not { IsEditable: true } vm) return;
         string name = vm.HeaderAt(column);
         bool hasColumn = column < vm.Columns.Count;
         var rows = Enumerable.Range(0, vm.Rows.Count).ToList();
@@ -352,7 +402,7 @@ public partial class MainWindow : Window
     /// <summary>Right-click on a row header: Excel's row options. Acts on all selected rows when the clicked row is one of them.</summary>
     private void ShowRowHeaderMenu(int row)
     {
-        if (_vm is not { } vm) return;
+        if (_vm is not { IsEditable: true } vm) return;
 
         var rows = SelectedDataRows();
         var (top, _, bottom, _) = Sheet.Selection;
@@ -395,11 +445,27 @@ public partial class MainWindow : Window
 
     private void OnAutoFitAllClick(object? sender, RoutedEventArgs e) => Sheet.AutoFitAllColumns();
 
+    private async void OnSortClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not { IsEditable: true } vm || vm.Columns.Count == 0) return;
+        var sorts = await new SortDialog(vm.Columns.ToList(), vm.ViewState.Sorts).ShowDialog<List<SortSpec>?>(this);
+        if (sorts is not null)
+            vm.SortBy(sorts);
+    }
+
+    private async void OnFindReplaceClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not { IsEditable: true } vm) return;
+        var request = await new FindReplaceDialog().ShowDialog<FindReplaceRequest?>(this);
+        if (request is not null)
+            await vm.ReplaceRegexAsync(request.Pattern, request.Replacement, request.IgnoreCase);
+    }
+
     // ----- Text to columns -----
 
     private async void OnTextToColumnsClick(object? sender, RoutedEventArgs e)
     {
-        if (_vm is null || _vm.Columns.Count == 0) return;
+        if (_vm is null || !_vm.IsEditable || _vm.Columns.Count == 0) return;
         int column = Sheet.ActiveColumn;
         if (column >= _vm.Columns.Count)
         {
@@ -417,7 +483,7 @@ public partial class MainWindow : Window
 
     private async void OnSheetKeyDown(object? sender, KeyEventArgs e)
     {
-        if (_vm is null || Sheet.IsEditing) return;
+        if (_vm is null || !_vm.IsEditable || Sheet.IsEditing) return;
 
         bool command = e.KeyModifiers.HasFlag(CommandModifier);
         int row = Sheet.ActiveRow, column = Sheet.ActiveColumn;

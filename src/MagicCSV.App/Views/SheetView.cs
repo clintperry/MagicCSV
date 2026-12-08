@@ -296,7 +296,7 @@ public sealed class SheetView : Control
     /// <summary>Sizes a column to its widest value (header included) in the rows shown. Columns past the data keep their width.</summary>
     public void AutoFitColumn(int column, bool report = true)
     {
-        if (_vm is null || column < 0 || column >= _vm.Columns.Count) return;
+        if (_vm is null || !_vm.IsEditable || column < 0 || column >= _vm.Columns.Count) return;
 
         double width = MeasureText(_vm.HeaderAt(column)) + CellPadding * 2 + (_vm.ShowsFilterButton(column) ? FilterButtonSize + 10 : 0);
         IEnumerable<string> values = Enumerable.Range(0, _vm.Rows.Count).Select(r => _vm.DisplayAt(r, column));
@@ -312,7 +312,7 @@ public sealed class SheetView : Control
     /// <summary>Auto-fits the selected columns, or every column with data when whole rows or everything is selected.</summary>
     public void AutoFitSelectedColumns()
     {
-        if (_vm is null) return;
+        if (_vm is null || !_vm.IsEditable) return;
         var (_, left, _, right) = Selection;
         right = Math.Min(right, _vm.Columns.Count - 1);
         for (int c = left; c <= right; c++) AutoFitColumn(c, report: false);
@@ -321,7 +321,7 @@ public sealed class SheetView : Control
 
     public void AutoFitAllColumns()
     {
-        if (_vm is null) return;
+        if (_vm is null || !_vm.IsEditable) return;
         for (int c = 0; c < _vm.Columns.Count; c++) AutoFitColumn(c, report: false);
         _vm.StatusText = "Auto-fit all columns";
     }
@@ -558,6 +558,7 @@ public sealed class SheetView : Control
 
     public override void Render(DrawingContext context)
     {
+        var vm = _vm;
         var bounds = new Rect(Bounds.Size);
         var area = CellArea;
         var background = Resource("SystemControlBackgroundAltHighBrush", Brushes.White);
@@ -572,7 +573,7 @@ public sealed class SheetView : Control
         var selectionPen = new Pen(new SolidColorBrush(accent), 2);
 
         context.FillRectangle(background, bounds);
-        if (_vm is null || area.Width <= 0 || area.Height <= 0) return;
+        if (vm is null || area.Width <= 0 || area.Height <= 0) return;
 
         // Visible rows and columns (the last of each may be partly visible).
         int lastRow = Math.Min(RowCount - 1, _topRow + (int)Math.Ceiling(area.Height / _rowHeight));
@@ -606,12 +607,12 @@ public sealed class SheetView : Control
             for (int r = _topRow; r <= lastRow; r++)
             {
                 double y = RowTop(r);
-                if (r < _vm.Rows.Count)
+                if (r < vm.TotalRowCount)
                 {
                     foreach (var (c, x, w) in columns)
                     {
-                        if (c >= _vm.Columns.Count) break;
-                        var value = _vm.DisplayAt(r, c);
+                        if (c >= vm.Columns.Count) break;
+                        var value = vm.DisplayAt(r, c);
                         if (value.Length == 0 || (_editing && r == _editRow && c == _editColumn)) continue;
                         var text = Format(CellText(value), foreground);
                         using (context.PushClip(new Rect(x, y, w, _rowHeight)))
@@ -632,7 +633,7 @@ public sealed class SheetView : Control
             {
                 var sel = SelectionRect(top, left, bottom, right);
                 context.DrawRectangle(null, selectionPen, sel.Deflate(0.5));
-                if (FillHandleCenter() is { } corner)
+                if (_vm?.IsEditable == true && FillHandleCenter() is { } corner)
                     context.FillRectangle(Brushes.Black, new Rect(corner.X - FillHandleSize / 2 - 0.5, corner.Y - FillHandleSize / 2 - 0.5, FillHandleSize, FillHandleSize));
             }
 
@@ -653,10 +654,10 @@ public sealed class SheetView : Control
             {
                 var rect = new Rect(x, 0, w, _headerHeight);
                 if (c >= left && c <= right) context.FillRectangle(headerSelected, rect);
-                bool button = _vm.ShowsFilterButton(c);
+                bool button = vm.ShowsFilterButton(c);
                 double textRight = x + w - (button ? FilterButtonSize + 6 : 2);
                 bool selectedColumn = IsWholeColumns && c >= left && c <= right;
-                var text = Format(_vm.HeaderAt(c), foreground, selectedColumn ? FontWeight.SemiBold : FontWeight.Normal);
+                var text = Format(vm.HeaderAt(c), foreground, selectedColumn ? FontWeight.SemiBold : FontWeight.Normal);
                 using (context.PushClip(new Rect(x, 0, Math.Max(0, textRight - x), _headerHeight)))
                     context.DrawText(text, new Point(x + CellPadding, (_headerHeight - text.Height) / 2));
                 if (button) DrawFilterButton(context, c, foreground, accent, headerPen);
@@ -676,7 +677,7 @@ public sealed class SheetView : Control
                 var rect = new Rect(0, y, _rowHeaderWidth, _rowHeight);
                 if (r >= top && r <= bottom) context.FillRectangle(headerSelected, rect);
                 bool selectedRow = IsWholeRows && r >= top && r <= bottom;
-                var text = Format(_vm.RowNumberAt(r).ToString(CultureInfo.CurrentCulture), foreground, selectedRow ? FontWeight.SemiBold : FontWeight.Normal);
+                var text = Format(vm.RowNumberAt(r).ToString(CultureInfo.CurrentCulture), foreground, selectedRow ? FontWeight.SemiBold : FontWeight.Normal);
                 context.DrawText(text, new Point((_rowHeaderWidth - text.Width) / 2, y + (_rowHeight - text.Height) / 2));
                 double ly = Math.Floor(y + _rowHeight) - 0.5;
                 context.DrawLine(headerPen, new Point(0, ly), new Point(_rowHeaderWidth, ly));
@@ -1045,7 +1046,7 @@ public sealed class SheetView : Control
             case Key.Enter when !shift && !command: Move(1, 0, false, false); break;
             case Key.Home when command: MoveTo(0, 0, shift); break;
             case Key.Home: MoveTo(shift ? _extentRow : ActiveRow, 0, shift); break;
-            case Key.End when command: MoveTo(Math.Max(0, _vm.Rows.Count - 1), Math.Max(0, _vm.Columns.Count - 1), shift); break;
+            case Key.End when command: MoveTo(Math.Max(0, _vm.TotalRowCount - 1), Math.Max(0, _vm.Columns.Count - 1), shift); break;
             case Key.F2: BeginEdit(null); break;
             case Key.A when command: SelectAll(); break;
             default: return;
@@ -1097,7 +1098,7 @@ public sealed class SheetView : Control
     /// <summary>Ctrl+Up/Down: to the edge of the block of data, or the next data, or the end of the sheet (like Excel).</summary>
     private int JumpRow(int row, int column, int dir)
     {
-        int last = RowCount - 1, dataEnd = _vm!.Rows.Count;
+        int last = RowCount - 1, dataEnd = _vm!.TotalRowCount;
         if (dir > 0 && row >= dataEnd - 1) return last;
         if (dir < 0 && row > dataEnd) row = dataEnd; // nothing but empty rows above, down to the data
         bool here = HasValue(row, column), next = row + dir >= 0 && row + dir <= last && HasValue(row + dir, column);
@@ -1114,7 +1115,7 @@ public sealed class SheetView : Control
     private int JumpColumn(int row, int column, int dir)
     {
         int last = ColumnCount - 1, dataEnd = _vm!.Columns.Count;
-        if (row >= _vm.Rows.Count) return dir > 0 ? last : 0;
+        if (row >= _vm.TotalRowCount) return dir > 0 ? last : 0;
         if (dir > 0 && column >= dataEnd - 1) return last;
         if (dir < 0 && column > dataEnd) column = dataEnd;
         bool here = HasValue(row, column), next = column + dir >= 0 && column + dir <= last && HasValue(row, column + dir);
@@ -1138,7 +1139,7 @@ public sealed class SheetView : Control
     /// </summary>
     public void BeginEdit(string? typed)
     {
-        if (_vm is null || _editing) return;
+        if (_vm is null || !_vm.IsEditable || _editing) return;
         _editRow = ActiveRow;
         _editColumn = ActiveColumn;
         _extentRow = _editRow;
