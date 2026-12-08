@@ -22,19 +22,20 @@ dotnet run --project src/MagicCSV.App
 
 `global.json` opts `dotnet test` into Microsoft.Testing.Platform, which xUnit v3 uses on the .NET 10 SDK.
 
-## Publishing a single executable
+## Publishing
 
-MagicCSV publishes as one self-contained file (about 50 MB) that includes the .NET runtime and Avalonia's native libraries, so nothing has to be installed on the machine that runs it. Pick the profile for the target platform:
+MagicCSV publishes as a self-contained app that includes the .NET runtime and Avalonia's native libraries, so nothing has to be installed on the machine that runs it. Publish for Windows or Linux as a single executable, or package the Apple Silicon macOS build as a native `.app`, `.zip`, and `.dmg`:
 
 ```bash
 dotnet publish src/MagicCSV.App -p:PublishProfile=win-x64     # artifacts/publish/win-x64/MagicCSV.exe
 dotnet publish src/MagicCSV.App -p:PublishProfile=linux-x64   # artifacts/publish/linux-x64/MagicCSV
 dotnet publish src/MagicCSV.App -p:PublishProfile=osx-arm64   # artifacts/publish/osx-arm64/MagicCSV
+bash tools/package-macos-app.sh artifacts/publish/osx-arm64 dist 1.0.0
 ```
 
-Any platform can publish for any other. The shared settings are in `src/MagicCSV.App/Properties/PublishProfiles/SingleFile.targets`. On first launch the native Skia and HarfBuzz libraries are unpacked to a per-user cache, so the first start is slightly slower than later ones.
+The `.app` bundle and disk image are created on macOS; the packaging script uses the macOS `sips`, `iconutil`, and `hdiutil` tools. The shared publish settings are in `src/MagicCSV.App/Properties/PublishProfiles/SingleFile.targets`. On first launch the native Skia and HarfBuzz libraries are unpacked to a per-user cache, so the first start is slightly slower than later ones.
 
-The **Release** GitHub Actions workflow builds all three executables. Run it from the Actions tab to download them as build artifacts, or push a tag such as `v1.0.0` to attach them to a GitHub release. After downloading on Linux or macOS, run `chmod +x` on the file; on macOS it is ad-hoc signed but not notarized, so the first launch needs right-click > Open (or `xattr -d com.apple.quarantine MagicCSV-osx-arm64`).
+The **Release** GitHub Actions workflow builds all three platforms. Run it from the Actions tab to download the builds as artifacts, or push a tag such as `v1.0.0` to attach them to a GitHub release. On Linux, run `chmod +x` on the downloaded executable. The macOS `.dmg` contains `MagicCSV.app`; drag the app to Applications to install it. The macOS app targets Apple Silicon and is not signed or notarized, so on first launch use right-click > Open to approve it in Gatekeeper.
 
 ## Editing
 

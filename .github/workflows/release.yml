@@ -1,7 +1,7 @@
 name: Release
 
-# Builds MagicCSV as a single self-contained executable for Windows, Linux and macOS.
-# - Run it by hand from the Actions tab to get the executables as build artifacts.
+# Builds MagicCSV for Windows and Linux, and packages a native macOS app.
+# - Run it by hand from the Actions tab to get build artifacts.
 # - Push a tag such as v1.0.0 to also publish them on a GitHub release.
 
 on:
@@ -53,7 +53,16 @@ jobs:
           count=$(ls artifacts/publish/${{ matrix.rid }} | wc -l)
           [[ "$count" == "1" ]] || { echo "Expected 1 file, found $count"; exit 1; }
 
+      - name: Package macOS app
+        if: matrix.rid == 'osx-arm64'
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$GITHUB_REF_TYPE" == "tag" ]] || version="0.0.0-ci.${GITHUB_RUN_NUMBER}"
+          bash tools/package-macos-app.sh "artifacts/publish/${{ matrix.rid }}" dist "$version"
+
       - name: Name the executable
+        if: matrix.rid != 'osx-arm64'
         shell: bash
         run: |
           mkdir -p dist
@@ -81,5 +90,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          chmod +x dist/MagicCSV-linux-x64 dist/MagicCSV-osx-arm64
+          chmod +x dist/MagicCSV-linux-x64
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "MagicCSV $GITHUB_REF_NAME" --generate-notes

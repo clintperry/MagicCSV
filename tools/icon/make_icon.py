@@ -1,7 +1,9 @@
 import math
+import sys
 from PIL import Image, ImageDraw, ImageFilter
 
 S = 1024
+macos_app_icon = "--macos" in sys.argv[1:]
 def lerp(a, b, t): return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(len(a)))
 
 # Background: diagonal violet -> cyan gradient in a rounded square.
@@ -14,7 +16,11 @@ for y in range(S):
         col = lerp(c1, c2, t / 0.5) if t < 0.5 else lerp(c2, c3, (t - 0.5) / 0.5)
         px[x, y] = col + (255,)
 mask = Image.new("L", (S, S), 0)
-ImageDraw.Draw(mask).rounded_rectangle((40, 40, S - 40, S - 40), radius=210, fill=255)
+if macos_app_icon:
+    # Leave the rounded mask to macOS to avoid a visible edge halo.
+    ImageDraw.Draw(mask).rectangle((0, 0, S - 1, S - 1), fill=255)
+else:
+    ImageDraw.Draw(mask).rounded_rectangle((40, 40, S - 40, S - 40), radius=210, fill=255)
 icon = Image.new("RGBA", (S, S), (0, 0, 0, 0))
 icon.paste(grad, (0, 0), mask)
 
@@ -83,9 +89,11 @@ icon = sparkle(icon, 770, 285, 92, (255, 250, 220, 255), glow=False)
 icon = sparkle(icon, 880, 520, 70, (255, 255, 255, 255))
 icon = sparkle(icon, 640, 150, 48, (255, 255, 255, 235))
 
-# Writes next to this script; copy magiccsv.ico and magiccsv-256.png into src/MagicCSV.App/Assets.
 import os
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
-icon.save("magiccsv-1024.png")
-icon.resize((256, 256), Image.LANCZOS).save("magiccsv-256.png")
-icon.save("magiccsv.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+if macos_app_icon:
+    icon.resize((256, 256), Image.LANCZOS).save("magiccsv-macos-256.png")
+else:
+    icon.save("magiccsv-1024.png")
+    icon.resize((256, 256), Image.LANCZOS).save("magiccsv-256.png")
+    icon.save("magiccsv.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
