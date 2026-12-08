@@ -8,6 +8,9 @@ namespace MagicCSV.App.ViewModels;
 public partial class MainWindowViewModel : ViewModelBase, IDisposable
 {
     private readonly IFileDialogService? _files;
+    private readonly string _sqlResultsDirectory = Path.Combine(Path.GetTempPath(), "MagicCSV", $"sql-results-{Guid.NewGuid():N}");
+    private readonly HashSet<string> _sqlResultPaths = new(StringComparer.Ordinal);
+    private int _sqlResultNumber;
 
     [ObservableProperty]
     public partial MainViewModel ActiveDocument { get; private set; }
@@ -82,6 +85,35 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
         ActiveDocument = tab.Document;
     }
 
+    public void ActivateDocument(int index)
+    {
+        if (index >= 0 && index < Documents.Count)
+            Activate(Documents[index]);
+    }
+
+    public string CreateSqlResultPath()
+    {
+        Directory.CreateDirectory(_sqlResultsDirectory);
+        string path = Path.Combine(_sqlResultsDirectory, $"Query results {++_sqlResultNumber}.csv");
+        _sqlResultPaths.Add(path);
+        return path;
+    }
+
+    public async Task OpenSqlResultInNewTabAsync(string path)
+    {
+        if (_files is null) throw new InvalidOperationException("File access is unavailable.");
+        var file = await _files.GetFileFromPathAsync(path)
+            ?? throw new FileNotFoundException("The SQL result file could not be opened.", path);
+        var document = CreateDocument();
+        if (!await document.OpenFileAsync(file))
+        {
+            string error = document.StatusText;
+            document.Dispose();
+            throw new IOException(error);
+        }
+        AddDocument(document, activate: true);
+    }
+
     private void Close(DocumentTabViewModel tab)
     {
         if (Documents.Count <= 1 || tab.Document.IsDirty || tab.Document.IsBusy) return;
@@ -99,6 +131,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
     {
         foreach (var tab in Documents)
             tab.Document.Dispose();
+        foreach (string path in _sqlResultPaths)
+            if (File.Exists(path)) File.Delete(path);
+        if (Directory.Exists(_sqlResultsDirectory))
+            Directory.Delete(_sqlResultsDirectory);
     }
 }
 

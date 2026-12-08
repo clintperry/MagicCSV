@@ -24,6 +24,30 @@ public sealed class FileDialogService(TopLevel topLevel) : IFileDialogService
         return files.Count > 0 ? files[0] : null;
     }
 
+    public async Task<IReadOnlyList<IStorageFile>> OpenCsvFilesAsync(string title)
+    {
+        var files = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = title,
+            AllowMultiple = true,
+            FileTypeFilter = CsvTypes,
+        });
+        return files;
+    }
+
+    public Task<IStorageFile?> GetFileFromPathAsync(string path) =>
+        topLevel.StorageProvider.TryGetFileFromPathAsync(path);
+
+    public async Task<IStorageFolder?> PickOutputFolderAsync()
+    {
+        var folders = await topLevel.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "Choose a folder for the split CSV files",
+            AllowMultiple = false,
+        });
+        return folders.Count > 0 ? folders[0] : null;
+    }
+
     public Task<IStorageFile?> SaveCsvAsync(string suggestedName) =>
         topLevel.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {

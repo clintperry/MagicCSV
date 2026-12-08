@@ -20,16 +20,23 @@ public static class CsvWriter
         bool first = true;
         foreach (var record in records)
         {
-            if (!first)
-                writer.Write(options.NewLine);
+            WriteRecord(writer, record, options, prependNewLine: !first);
             first = false;
+        }
+    }
 
-            for (int i = 0; i < record.Count; i++)
-            {
-                if (i > 0)
-                    writer.Write(options.Delimiter);
-                writer.Write(Escape(record[i] ?? string.Empty, options));
-            }
+    /// <summary>Writes one record, optionally separating it from the previous record.</summary>
+    public static void WriteRecord(TextWriter writer, IReadOnlyList<string> record, CsvOptions? options = null, bool prependNewLine = false)
+    {
+        options ??= CsvOptions.Default;
+        if (prependNewLine)
+            writer.Write(options.NewLine);
+
+        for (int i = 0; i < record.Count; i++)
+        {
+            if (i > 0)
+                writer.Write(options.Delimiter);
+            writer.Write(Escape(record[i] ?? string.Empty, options));
         }
     }
 

@@ -9,6 +9,7 @@ using Avalonia.Threading;
 using MagicCSV.App.Services;
 using MagicCSV.App.ViewModels;
 using MagicCSV.Core;
+using System.Windows.Input;
 
 namespace MagicCSV.App.Views;
 
@@ -23,6 +24,8 @@ public partial class MainWindow : Window
     private MainViewModel? _vm;
     private readonly FormulaAssist _formulaAssist;
     private readonly List<KeyBinding> _documentKeyBindings = [];
+    private int _multilineTargetRow;
+    private int _multilineTargetColumn;
 
     public MainWindow()
     {
@@ -40,17 +43,25 @@ public partial class MainWindow : Window
 
         // Tunnel so clipboard keys are seen before the sheet's own handling.
         Sheet.AddHandler(KeyDownEvent, OnSheetKeyDown, RoutingStrategies.Tunnel);
+        AddHandler(KeyDownEvent, OnGlobalKeyDown, RoutingStrategies.Tunnel);
         // A shortcut or menu used while a cell is being edited acts on the edited value.
         AddHandler(KeyDownEvent, (_, e) =>
         {
             if (Sheet.IsEditing && e.KeyModifiers.HasFlag(CommandModifier) && e.Key is Key.S or Key.N or Key.O)
                 Sheet.CommitEdit(refocus: false);
         }, RoutingStrategies.Tunnel);
-        MainMenu.Opened += (_, _) => Sheet.CommitEdit(refocus: false);
+        MainMenu.Opened += (_, _) =>
+        {
+            Sheet.CommitEdit(refocus: false);
+            CommitFormulaBar(refocusSheet: false);
+            if (MultilineCellPanel.IsVisible)
+                ApplyMultilineCellEdit(refocusSheet: false);
+        };
 
         FormulaBar.GotFocus += (_, _) => _formulaAssist.Attach(FormulaBar);
         FormulaBar.KeyDown += OnFormulaBarKeyDown;
         FormulaBar.LostFocus += (_, _) => CommitFormulaBar(refocusSheet: false);
+        MultilineCellEditor.KeyDown += OnMultilineCellEditorKeyDown;
 
         DisplaySettings.Changed += (_, _) => Sheet.ApplyDisplaySettings();
     }
@@ -92,6 +103,9 @@ public partial class MainWindow : Window
 
     private void SetActiveDocument(MainViewModel? document)
     {
+        if (_vm is not null && MultilineCellPanel.IsVisible)
+            ApplyMultilineCellEdit(refocusSheet: false);
+
         if (_vm is not null)
         {
             Sheet.CommitEdit(refocus: false);
@@ -106,6 +120,7 @@ public partial class MainWindow : Window
             _vm.PropertyChanged += OnViewModelPropertyChanged;
             FormulaBar.Text = _vm.CurrentCellText;
         }
+        UpdateMultilineCellButton();
         RegisterShortcuts();
     }
 
@@ -142,15 +157,150 @@ public partial class MainWindow : Window
         _documentKeyBindings.Add(redoBinding);
     }
 
+    private async void OnGlobalKeyDown(object? sender, KeyEventArgs e)
+    {
+        bool command = e.KeyModifiers.HasFlag(CommandModifier);
+        bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        if (MultilineCellPanel.IsVisible && command &&
+            (e.Key is Key.S or Key.N or Key.O or Key.H or Key.PageUp or Key.PageDown || shift && e.Key == Key.P))
+            ApplyMultilineCellEdit(refocusSheet: false);
+
+        if (command && shift && e.Key == Key.P)
+        {
+            e.Handled = true;
+            await ShowCommandPaletteAsync(_vm);
+            return;
+        }
+
+        if (command && !shift && e.Key == Key.H)
+        {
+            e.Handled = true;
+            await ShowFindReplaceAsync(_vm);
+            return;
+        }
+
+        if (command && !shift && e.Key is Key.PageUp or Key.PageDown && _workspace is { Documents.Count: > 1 } workspace)
+        {
+            e.Handled = true;
+            int current = workspace.Documents.ToList().FindIndex(tab => ReferenceEquals(tab.Document, workspace.ActiveDocument));
+            int direction = e.Key == Key.PageDown ? 1 : -1;
+            workspace.ActivateDocument((current + direction + workspace.Documents.Count) % workspace.Documents.Count);
+        }
+    }
+
+    private async Task ShowCommandPaletteAsync(MainViewModel? document)
+    {
+        if (document is null) return;
+        if (Sheet.IsEditing) Sheet.CommitEdit(refocus: false);
+        CommitFormulaBar(refocusSheet: false);
+
+        string commandKey = CommandModifier.HasFlag(KeyModifiers.Meta) ? "Cmd" : "Ctrl";
+        string Shortcut(string keys) => $"{commandKey}+{keys}";
+        var actions = new List<CommandPaletteAction>();
+
+        void Add(string title, string shortcut, ICommand command, string searchTerms = "", bool allowed = true)
+        {
+            bool enabled = allowed && command.CanExecute(null);
+            actions.Add(new CommandPaletteAction(title, shortcut, searchTerms, enabled, () =>
+            {
+                if (enabled && command.CanExecute(null))
+                    command.Execute(null);
+                return Task.CompletedTask;
+            }));
+        }
+
+        void AddAction(string title, string shortcut, string searchTerms, bool enabled, Func<Task> execute) =>
+            actions.Add(new CommandPaletteAction(title, shortcut, searchTerms, enabled, execute));
+
+        Add("New document", Shortcut("N"), document.NewCommand, "csv tab file");
+        Add("Open CSV", Shortcut("O"), document.OpenCommand, "file import");
+        Add("Save", Shortcut("S"), document.SaveCommand, "write export", document.IsEditable);
+        Add("Save As", Shortcut("Shift+S"), document.SaveAsCommand, "export", document.IsEditable);
+        Add("Undo", Shortcut("Z"), document.UndoCommand, "edit");
+        Add("Redo", Shortcut("Y"), document.RedoCommand, "edit", true);
+        AddAction("Find and Replace", Shortcut("H"), "regex search replace", document.IsEditable, () => ShowFindReplaceAsync(document));
+        AddAction("Sort by multiple columns", "—", "multi-level sort data", document.IsEditable && document.Columns.Count > 0, () => ShowSortDialogAsync(document));
+        Add("Sort A to Z", "—", document.SortAscendingCommand, "ascending", document.IsEditable && document.CurrentColumnIndex < document.Columns.Count);
+        Add("Sort Z to A", "—", document.SortDescendingCommand, "descending", document.IsEditable && document.CurrentColumnIndex < document.Columns.Count);
+        Add("Clear sort", "—", document.ClearSortCommand, "remove sorting", document.IsEditable && document.HasSort);
+        Add("Apply sort to file", "—", document.ApplySortToFileCommand, "permanent reorder", document.IsEditable && document.HasSort);
+        Add("Clear all filters", "—", document.ClearAllFiltersCommand, "remove filters", document.IsEditable && document.HasFilters);
+        AddAction("Text to Columns", "—", "split delimiter", document.IsEditable && document.Columns.Count > 0, () => ShowTextToColumnsAsync(document));
+        AddAction("Merge Columns", "—", "combine join concatenate", document.IsEditable && document.Columns.Count > 1, () => ShowMergeColumnsAsync(document));
+        AddAction("Trim Whitespace in Active Column", "—", "clean spaces", document.IsEditable && document.Columns.Count > 0,
+            () => TransformActiveColumnAsync(document, null));
+        AddAction("UPPERCASE Active Column", "—", "change case capital", document.IsEditable && document.Columns.Count > 0,
+            () => TransformActiveColumnAsync(document, CsvTextCase.Upper));
+        AddAction("lowercase Active Column", "—", "change case small", document.IsEditable && document.Columns.Count > 0,
+            () => TransformActiveColumnAsync(document, CsvTextCase.Lower));
+        AddAction("Title Case Active Column", "—", "change case proper", document.IsEditable && document.Columns.Count > 0,
+            () => TransformActiveColumnAsync(document, CsvTextCase.Title));
+        AddAction("Transpose Table", "—", "swap rows columns pivot", document.IsEditable, () => TransposeTable(document));
+        AddAction("Remove Duplicate Rows", "—", "deduplicate unique", document.IsEditable && document.Columns.Count > 0,
+            () => ShowRemoveDuplicateRowsAsync(document));
+        Add("Convert formulas to values", "—", document.ConvertFormulasToValuesCommand, "formula results", document.IsEditable);
+        Add("Insert row above", "—", document.InsertRowAboveCommand, "add", document.IsEditable);
+        Add("Insert row below", Shortcut("Shift+Enter"), document.InsertRowBelowCommand, "add", document.IsEditable);
+        Add("Delete row", "—", document.DeleteRowCommand, "remove", document.IsEditable);
+        Add("Insert column left", "—", document.InsertColumnLeftCommand, "add", document.IsEditable);
+        Add("Insert column right", "—", document.InsertColumnRightCommand, "add", document.IsEditable);
+        Add("Delete column", "—", document.DeleteColumnCommand, "remove", document.IsEditable);
+        AddAction("Split CSV into chunks", "—", "parts rows file", document.CanRunFileOperation, () => ShowSplitCsvDialogAsync(document));
+        AddAction("Merge CSV files", "—", "combine concatenate", document.CanRunFileOperation, () => document.MergeCsvFilesAsync());
+        AddAction("Export filtered view", "—", "visible rows current sort", document.CanRunFileOperation, () => document.ExportFilteredViewAsync());
+        AddAction("SQL query console", "—", "sqlite select join group by csv tables",
+            _workspace is not null && _workspace.Documents.All(tab => !tab.Document.IsBusy),
+            ShowSqlQueryConsoleAsync);
+        AddAction("Compare Open CSV Tabs", "—", "diff compare changed cells", _workspace is { Documents.Count: > 1 } &&
+            _workspace.Documents.All(tab => !tab.Document.IsBusy), ShowCsvDiffViewerAsync);
+        AddAction("Freeze panes", "—", "lock pin columns header", true,
+            () => { Sheet.FreezePanes(); return Task.CompletedTask; });
+        AddAction("Freeze first column", "—", "lock pin ID key column", true,
+            () => { Sheet.FreezeFirstColumn(); return Task.CompletedTask; });
+        AddAction("Unfreeze panes", "—", "unlock columns", document.HasFrozenColumns,
+            () => { Sheet.UnfreezePanes(); return Task.CompletedTask; });
+        AddAction("Edit cell in side panel", "—", "multiline line breaks", document.IsEditable && document.HasCurrentCell,
+            () => { OpenMultilineCellEditor(); return Task.CompletedTask; });
+        AddAction("Auto-fit selected columns", "—", "resize width", document.IsEditable && document.Columns.Count > 0,
+            () => { Sheet.AutoFitSelectedColumns(); return Task.CompletedTask; });
+        AddAction("Auto-fit all columns", "—", "resize width", document.IsEditable && document.Columns.Count > 0,
+            () => { Sheet.AutoFitAllColumns(); return Task.CompletedTask; });
+        AddAction("Select all cells", Shortcut("A"), "whole sheet", true,
+            () => { Sheet.SelectAll(); return Task.CompletedTask; });
+        AddAction("Select current row", "Shift+Space", "row selection", true,
+            () => { Sheet.SelectRows(Sheet.ActiveRow, Sheet.ActiveRow); return Task.CompletedTask; });
+        AddAction("Select current column", "Ctrl+Space", "column selection", true,
+            () => { Sheet.SelectColumns(Sheet.ActiveColumn, Sheet.ActiveColumn); return Task.CompletedTask; });
+        AddAction("Next tab", Shortcut("PageDown"), "document", _workspace?.Documents.Count > 1,
+            () => { SwitchDocument(1); return Task.CompletedTask; });
+        AddAction("Previous tab", Shortcut("PageUp"), "document", _workspace?.Documents.Count > 1,
+            () => { SwitchDocument(-1); return Task.CompletedTask; });
+        AddAction("Font", "—", "display appearance", true, () => ShowFontDialogAsync(document));
+
+        var result = await new CommandPaletteDialog(actions).ShowDialog<CommandPaletteAction?>(this);
+        if (result is { IsEnabled: true })
+            await result.Execute();
+    }
+
+    private void SwitchDocument(int direction)
+    {
+        if (_workspace is not { Documents.Count: > 1 } workspace) return;
+        int current = workspace.Documents.ToList().FindIndex(tab => ReferenceEquals(tab.Document, workspace.ActiveDocument));
+        workspace.ActivateDocument((current + direction + workspace.Documents.Count) % workspace.Documents.Count);
+    }
+
     // ----- Display font -----
 
     private async void OnFontClick(object? sender, RoutedEventArgs e)
+        => await ShowFontDialogAsync(_vm);
+
+    private async Task ShowFontDialogAsync(MainViewModel? document)
     {
         var result = await new FontDialog(DisplaySettings.Current).ShowDialog<AppSettings?>(this);
         if (result is not null)
         {
             DisplaySettings.Apply(result);
-            if (_vm is not null) _vm.StatusText = $"Font set to {result.FontFamily} {result.FontSize:0.#}";
+            if (document is not null) document.StatusText = $"Font set to {result.FontFamily} {result.FontSize:0.#}";
         }
     }
 
@@ -445,17 +595,98 @@ public partial class MainWindow : Window
 
     private void OnAutoFitAllClick(object? sender, RoutedEventArgs e) => Sheet.AutoFitAllColumns();
 
-    private async void OnSortClick(object? sender, RoutedEventArgs e)
+    private void OnFreezePanesClick(object? sender, RoutedEventArgs e) => Sheet.FreezePanes();
+
+    private void OnFreezeFirstColumnClick(object? sender, RoutedEventArgs e) => Sheet.FreezeFirstColumn();
+
+    private void OnUnfreezePanesClick(object? sender, RoutedEventArgs e) => Sheet.UnfreezePanes();
+
+    private async void OnSplitCsvClick(object? sender, RoutedEventArgs e) => await ShowSplitCsvDialogAsync(_vm);
+
+    private async Task ShowSplitCsvDialogAsync(MainViewModel? document)
     {
-        if (_vm is not { IsEditable: true } vm || vm.Columns.Count == 0) return;
+        if (document is null || !document.CanRunFileOperation) return;
+        var request = await new SplitCsvDialog().ShowDialog<SplitCsvRequest?>(this);
+        if (request is not null)
+            await document.SplitCurrentFileAsync(request.RowsPerChunk, request.RepeatHeader);
+    }
+
+    private async void OnMergeCsvClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null)
+            await _vm.MergeCsvFilesAsync();
+    }
+
+    private async void OnSqlConsoleClick(object? sender, RoutedEventArgs e) => await ShowSqlQueryConsoleAsync();
+
+    private async void OnCompareTabsClick(object? sender, RoutedEventArgs e) => await ShowCsvDiffViewerAsync();
+
+    private async Task ShowCsvDiffViewerAsync()
+    {
+        if (_workspace is null || _vm is null) return;
+        var documents = _workspace.Documents.Select(tab => tab.Document).ToArray();
+        if (documents.Length < 2)
+        {
+            _vm.StatusText = "Open at least two CSV tabs to compare them.";
+            return;
+        }
+        if (documents.Any(document => document.IsBusy))
+        {
+            _vm.StatusText = "Wait for active file operations to finish before comparing tabs.";
+            return;
+        }
+
+        int activeIndex = Array.IndexOf(documents, _workspace.ActiveDocument);
+        var selection = await new CsvDiffPickerDialog(documents, activeIndex).ShowDialog<CsvDiffSelection?>(this);
+        if (selection is null) return;
+        var viewer = new CsvDiffViewerWindow(documents[selection.LeftIndex], documents[selection.RightIndex]);
+        await viewer.ShowDialog(this);
+    }
+
+    private async Task ShowSqlQueryConsoleAsync()
+    {
+        if (_workspace is null || _vm is null) return;
+        var documents = _workspace.Documents.Select(tab => tab.Document).ToArray();
+        if (documents.Any(document => document.IsBusy))
+        {
+            _vm.StatusText = "Wait for active file operations to finish before opening the SQL console.";
+            return;
+        }
+
+        var dialog = new SqlQueryDialog(
+            documents,
+            _vm.PickCsvFilesForSqlAsync,
+            _workspace.CreateSqlResultPath,
+            _workspace.OpenSqlResultInNewTabAsync,
+            _vm.SaveSqlResultAsAsync);
+        await dialog.ShowDialog(this);
+    }
+
+    private async void OnExportViewClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null)
+            await _vm.ExportFilteredViewAsync();
+    }
+
+    private async void OnSortClick(object? sender, RoutedEventArgs e)
+        => await ShowSortDialogAsync(_vm);
+
+    private async Task ShowSortDialogAsync(MainViewModel? document)
+    {
+        if (document is not { IsEditable: true } vm || vm.Columns.Count == 0) return;
         var sorts = await new SortDialog(vm.Columns.ToList(), vm.ViewState.Sorts).ShowDialog<List<SortSpec>?>(this);
         if (sorts is not null)
             vm.SortBy(sorts);
     }
 
     private async void OnFindReplaceClick(object? sender, RoutedEventArgs e)
+        => await ShowFindReplaceAsync(_vm);
+
+    private async Task ShowFindReplaceAsync(MainViewModel? document)
     {
-        if (_vm is not { IsEditable: true } vm) return;
+        if (document is not { IsEditable: true } vm) return;
+        if (Sheet.IsEditing) Sheet.CommitEdit(refocus: false);
+        CommitFormulaBar(refocusSheet: false);
         var request = await new FindReplaceDialog().ShowDialog<FindReplaceRequest?>(this);
         if (request is not null)
             await vm.ReplaceRegexAsync(request.Pattern, request.Replacement, request.IgnoreCase);
@@ -464,19 +695,125 @@ public partial class MainWindow : Window
     // ----- Text to columns -----
 
     private async void OnTextToColumnsClick(object? sender, RoutedEventArgs e)
+        => await ShowTextToColumnsAsync(_vm);
+
+    private async Task ShowTextToColumnsAsync(MainViewModel? document)
     {
-        if (_vm is null || !_vm.IsEditable || _vm.Columns.Count == 0) return;
+        if (document is not { IsEditable: true } vm || vm.Columns.Count == 0) return;
         int column = Sheet.ActiveColumn;
-        if (column >= _vm.Columns.Count)
+        if (column >= vm.Columns.Count)
         {
-            _vm.StatusText = "Select a column with data to split it into columns.";
+            vm.StatusText = "Select a column with data to split it into columns.";
             return;
         }
 
-        var dialog = new TextToColumnsDialog(_vm.Columns[column], _vm.SampleColumn(column, 25));
+        var dialog = new TextToColumnsDialog(vm.Columns[column], vm.SampleColumn(column, 25));
         var request = await dialog.ShowDialog<TextToColumnsRequest?>(this);
         if (request is not null)
-            _vm.ApplyTextToColumns(column, request.Options, request.SplitHeader);
+            vm.ApplyTextToColumns(column, request.Options, request.SplitHeader);
+    }
+
+    private async void OnMergeColumnsClick(object? sender, RoutedEventArgs e) =>
+        await ShowMergeColumnsAsync(_vm);
+
+    private Task ShowMergeColumnsAsync(MainViewModel? document)
+    {
+        var vm = PrepareForTableAction(document);
+        if (vm is null || vm.Columns.Count < 2) return Task.CompletedTask;
+
+        int activeColumn = Sheet.ActiveColumn;
+        int[] selected = activeColumn >= 0 && activeColumn < vm.Columns.Count
+            ? activeColumn + 1 < vm.Columns.Count
+                ? [activeColumn, activeColumn + 1]
+                : [activeColumn - 1, activeColumn]
+            : [0, 1];
+        var dialog = new ColumnSelectionDialog(
+            "Merge Columns",
+            "Choose two or more columns. Their values are joined in table order into the leftmost selected column, and the other selected columns are removed.",
+            vm.Columns.ToArray(),
+            selected,
+            showSeparator: true);
+        return ShowMergeDialogAsync(dialog, vm);
+    }
+
+    private async Task ShowMergeDialogAsync(ColumnSelectionDialog dialog, MainViewModel document)
+    {
+        var request = await dialog.ShowDialog<ColumnSelectionRequest?>(this);
+        if (request is not null)
+            document.MergeColumns(request.Columns, request.Separator);
+    }
+
+    private async void OnTrimColumnClick(object? sender, RoutedEventArgs e) =>
+        await TransformActiveColumnAsync(_vm, null);
+
+    private async void OnUppercaseColumnClick(object? sender, RoutedEventArgs e) =>
+        await TransformActiveColumnAsync(_vm, CsvTextCase.Upper);
+
+    private async void OnLowercaseColumnClick(object? sender, RoutedEventArgs e) =>
+        await TransformActiveColumnAsync(_vm, CsvTextCase.Lower);
+
+    private async void OnTitleCaseColumnClick(object? sender, RoutedEventArgs e) =>
+        await TransformActiveColumnAsync(_vm, CsvTextCase.Title);
+
+    private Task TransformActiveColumnAsync(MainViewModel? document, CsvTextCase? textCase)
+    {
+        var vm = PrepareForTableAction(document);
+        if (vm is null) return Task.CompletedTask;
+        int column = Sheet.ActiveColumn;
+        if (column < 0 || column >= vm.Columns.Count)
+        {
+            vm.StatusText = "Select a column to transform.";
+            return Task.CompletedTask;
+        }
+
+        if (textCase is { } selectedCase)
+            vm.ChangeActiveColumnCase(column, selectedCase);
+        else
+            vm.TrimActiveColumn(column);
+        return Task.CompletedTask;
+    }
+
+    private async void OnTransposeTableClick(object? sender, RoutedEventArgs e) =>
+        await TransposeTable(_vm);
+
+    private Task TransposeTable(MainViewModel? document)
+    {
+        PrepareForTableAction(document)?.TransposeTable();
+        return Task.CompletedTask;
+    }
+
+    private async void OnRemoveDuplicateRowsClick(object? sender, RoutedEventArgs e) =>
+        await ShowRemoveDuplicateRowsAsync(_vm);
+
+    private Task ShowRemoveDuplicateRowsAsync(MainViewModel? document)
+    {
+        var vm = PrepareForTableAction(document);
+        if (vm is null || vm.Columns.Count == 0) return Task.CompletedTask;
+
+        var dialog = new ColumnSelectionDialog(
+            "Remove Duplicate Rows",
+            "Rows matching in every selected column are duplicates. The first occurrence is kept. This applies to all rows, including filtered-out rows.",
+            vm.Columns.ToArray(),
+            Enumerable.Range(0, vm.Columns.Count),
+            showSeparator: false);
+        return ShowDuplicateRowsDialogAsync(dialog, vm);
+    }
+
+    private async Task ShowDuplicateRowsDialogAsync(ColumnSelectionDialog dialog, MainViewModel document)
+    {
+        var request = await dialog.ShowDialog<ColumnSelectionRequest?>(this);
+        if (request is not null)
+            document.RemoveDuplicateRows(request.Columns);
+    }
+
+    private MainViewModel? PrepareForTableAction(MainViewModel? document)
+    {
+        if (document is not { IsEditable: true } active || !ReferenceEquals(active, _vm))
+            return null;
+
+        if (Sheet.IsEditing) Sheet.CommitEdit(refocus: false);
+        CommitFormulaBar(refocusSheet: false);
+        return active;
     }
 
     // ----- Keyboard: clipboard and clearing -----
@@ -513,7 +850,74 @@ public partial class MainWindow : Window
         // Show the current cell's contents unless the user is typing in the bar.
         if (e.PropertyName == nameof(MainViewModel.CurrentCellText) && !FormulaBar.IsKeyboardFocusWithin)
             FormulaBar.Text = _vm?.CurrentCellText;
+        if (e.PropertyName is nameof(MainViewModel.IsEditable) or nameof(MainViewModel.HasCurrentCell))
+            UpdateMultilineCellButton();
     }
+
+    private void OnMultilineCellEditorClick(object? sender, RoutedEventArgs e)
+        => OpenMultilineCellEditor();
+
+    private void OpenMultilineCellEditor()
+    {
+        if (MultilineCellPanel.IsVisible)
+        {
+            MultilineCellEditor.Focus();
+            return;
+        }
+
+        if (_vm is null || !_vm.IsEditable || !_vm.HasCurrentCell)
+            return;
+
+        if (Sheet.IsEditing) Sheet.CommitEdit(refocus: false);
+        CommitFormulaBar(refocusSheet: false);
+        _multilineTargetRow = _vm.SelectedRowIndex;
+        _multilineTargetColumn = _vm.CurrentColumnIndex;
+        MultilineCellAddress.Text = $"Editing {_vm.CurrentCellName}";
+        MultilineCellEditor.Text = _vm.GetCell(_multilineTargetRow, _multilineTargetColumn);
+        MultilineCellPanel.IsVisible = true;
+        MultilineCellEditor.Focus();
+        MultilineCellEditor.CaretIndex = MultilineCellEditor.Text?.Length ?? 0;
+    }
+
+    private void OnMultilineCellEditorKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            CloseMultilineCellEditor(refocusSheet: true);
+        }
+        else if (e.Key == Key.Enter && e.KeyModifiers.HasFlag(CommandModifier))
+        {
+            e.Handled = true;
+            ApplyMultilineCellEdit(refocusSheet: true);
+        }
+    }
+
+    private void OnApplyMultilineCellEditClick(object? sender, RoutedEventArgs e) =>
+        ApplyMultilineCellEdit(refocusSheet: true);
+
+    private void OnCancelMultilineCellEditClick(object? sender, RoutedEventArgs e) =>
+        CloseMultilineCellEditor(refocusSheet: true);
+
+    private void ApplyMultilineCellEdit(bool refocusSheet)
+    {
+        if (!MultilineCellPanel.IsVisible) return;
+        string text = MultilineCellEditor.Text ?? string.Empty;
+        int row = _multilineTargetRow, column = _multilineTargetColumn;
+        MultilineCellPanel.IsVisible = false;
+        if (_vm is { IsEditable: true } && text != _vm.GetCell(row, column))
+            _vm.SetCell(row, column, text);
+        if (refocusSheet) Sheet.Focus();
+    }
+
+    private void CloseMultilineCellEditor(bool refocusSheet)
+    {
+        MultilineCellPanel.IsVisible = false;
+        if (refocusSheet) Sheet.Focus();
+    }
+
+    private void UpdateMultilineCellButton() =>
+        MultilineCellButton.IsEnabled = _vm is { IsEditable: true, HasCurrentCell: true };
 
     private void OnFormulaBarKeyDown(object? sender, KeyEventArgs e)
     {

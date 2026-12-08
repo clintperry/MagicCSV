@@ -28,7 +28,7 @@ public sealed class CsvDocument
 
     public static CsvDocument FromText(string text, CsvOptions? options = null)
     {
-        options ??= CsvOptions.Default with { Delimiter = CsvParser.DetectDelimiter(text) };
+        options ??= CsvParser.DetectOptions(text);
         var records = CsvParser.Parse(text, options);
         var doc = new CsvDocument { Options = options };
 
@@ -54,9 +54,12 @@ public sealed class CsvDocument
 
     public static async Task<CsvDocument> LoadAsync(Stream stream, CsvOptions? options = null, CancellationToken ct = default)
     {
-        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        using var reader = new StreamReader(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), detectEncodingFromByteOrderMarks: true);
         var text = await reader.ReadToEndAsync(ct);
-        return FromText(text, options);
+        var detectedOptions = options is null
+            ? CsvParser.DetectOptions(text, reader.CurrentEncoding)
+            : options with { TextEncoding = reader.CurrentEncoding };
+        return FromText(text, detectedOptions);
     }
 
     /// <summary>
@@ -114,7 +117,7 @@ public sealed class CsvDocument
     /// <summary>Writes the file; see <see cref="ToText"/> for how formulas are written.</summary>
     public async Task SaveAsync(Stream stream, FormulaEngine? formulaValues, CancellationToken ct = default, bool usedRangeOnly = false)
     {
-        await using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        await using var writer = new StreamWriter(stream, Options.TextEncoding);
         await writer.WriteAsync(ToText(formulaValues, usedRangeOnly).AsMemory(), ct);
     }
 

@@ -2,7 +2,7 @@ using System.Text;
 
 namespace MagicCSV.Core;
 
-/// <summary>Indexes a seekable UTF-8 CSV without retaining its cell data in memory.</summary>
+/// <summary>Indexes a seekable UTF CSV without retaining its cell data in memory.</summary>
 public sealed class CsvFileIndex : IDisposable, IAsyncDisposable
 {
     private const int ReadBufferSize = 1024 * 1024;
@@ -59,7 +59,7 @@ public sealed class CsvFileIndex : IDisposable, IAsyncDisposable
         int textLength = sampleLength - bomLength;
         textLength -= textLength % unitWidth;
         var textSample = encoding.GetString(sample, bomLength, textLength);
-        var options = CsvOptions.Default with { Delimiter = CsvParser.DetectDelimiter(textSample) };
+        var options = CsvParser.DetectOptions(textSample, encoding);
         stream.Position = 0;
         long fileLength = stream.Length;
         var (records, columnCount) = await BuildIndexAsync(stream, options, bomLength, unitWidth, bigEndian, cancellationToken).ConfigureAwait(false);
@@ -94,6 +94,21 @@ public sealed class CsvFileIndex : IDisposable, IAsyncDisposable
             return (new UnicodeEncoding(false, true), 2, 2, false);
         if (sample.Length >= 2 && sample[0] == 0xfe && sample[1] == 0xff)
             return (new UnicodeEncoding(true, true), 2, 2, true);
+
+        int pairs = Math.Min(sample.Length / 2, 128);
+        if (pairs >= 4)
+        {
+            int evenZeros = 0, oddZeros = 0;
+            for (int i = 0; i < pairs * 2; i += 2)
+            {
+                if (sample[i] == 0) evenZeros++;
+                if (sample[i + 1] == 0) oddZeros++;
+            }
+            if (oddZeros * 3 >= pairs && evenZeros * 10 < pairs)
+                return (new UnicodeEncoding(false, false), 0, 2, false);
+            if (evenZeros * 3 >= pairs && oddZeros * 10 < pairs)
+                return (new UnicodeEncoding(true, false), 0, 2, true);
+        }
         return (Encoding.UTF8, 0, 1, false);
     }
 
@@ -123,6 +138,10 @@ public sealed class CsvFileIndex : IDisposable, IAsyncDisposable
         long recordStart = bomLength;
         int fields = 1, maxFields = 0;
         bool inQuotes = false, pendingQuote = false, skipLineFeed = false, fieldStarted = false;
+        long pendingQuotedCrOffset = -1;
+        var quoteRecoveryOffsets = new List<long>();
+        var quoteRecoveryFieldCounts = new List<int>();
+        int recoveryFieldsThisLine = 0;
 
         // CSV delimiters, quotes, and line endings are ASCII in UTF encodings; index them without decoding cell contents.
         while (true)
@@ -144,6 +163,12 @@ public sealed class CsvFileIndex : IDisposable, IAsyncDisposable
                 char value = code <= char.MaxValue ? (char)code : '\uffff';
                 long position = chunkOffset + i;
 
+                if (pendingQuotedCrOffset >= 0)
+                {
+                    quoteRecoveryOffsets.Add(value == '\n' ? position + unitWidth : pendingQuotedCrOffset);
+                    pendingQuotedCrOffset = -1;
+                }
+
                 if (skipLineFeed)
                 {
                     skipLineFeed = false;
@@ -159,7 +184,21 @@ public sealed class CsvFileIndex : IDisposable, IAsyncDisposable
                     pendingQuote = false;
                     if (value == options.Quote)
                         continue;
-                    inQuotes = false;
+                    if (value == options.Delimiter || value is '\r' or '\n')
+                    {
+                        inQuotes = false;
+                        quoteRecoveryOffsets.Clear();
+                        quoteRecoveryFieldCounts.Clear();
+                        recoveryFieldsThisLine = 0;
+                    }
+                    else
+                    {
+                        if (value == '\r')
+                            pendingQuotedCrOffset = position + unitWidth;
+                        else if (value == '\n')
+                            quoteRecoveryOffsets.Add(position + unitWidth);
+                        continue;
+                    }
                 }
 
                 if (inQuotes)
@@ -170,8 +209,29 @@ public sealed class CsvFileIndex : IDisposable, IAsyncDisposable
                             pendingQuote = true;
                         else if (ReadCode(buffer, i + unitWidth, unitWidth, bigEndian) == options.Quote)
                             i += unitWidth;
-                        else
+                        else if (IsQuoteTerminatorCode(ReadCode(buffer, i + unitWidth, unitWidth, bigEndian), options.Delimiter))
+                        {
                             inQuotes = false;
+                            quoteRecoveryOffsets.Clear();
+                            quoteRecoveryFieldCounts.Clear();
+                            recoveryFieldsThisLine = 0;
+                        }
+                    }
+                    else if (value == '\r')
+                    {
+                        pendingQuotedCrOffset = position + unitWidth;
+                        quoteRecoveryFieldCounts.Add(recoveryFieldsThisLine);
+                        recoveryFieldsThisLine = 1;
+                    }
+                    else if (value == '\n')
+                    {
+                        quoteRecoveryOffsets.Add(position + unitWidth);
+                        quoteRecoveryFieldCounts.Add(recoveryFieldsThisLine);
+                        recoveryFieldsThisLine = 1;
+                    }
+                    else if (value == options.Delimiter)
+                    {
+                        recoveryFieldsThisLine++;
                     }
                     continue;
                 }
@@ -180,6 +240,9 @@ public sealed class CsvFileIndex : IDisposable, IAsyncDisposable
                 {
                     inQuotes = true;
                     fieldStarted = true;
+                    quoteRecoveryOffsets.Clear();
+                    quoteRecoveryFieldCounts.Clear();
+                    recoveryFieldsThisLine = fields;
                 }
                 else if (value == options.Delimiter)
                 {
@@ -204,14 +267,38 @@ public sealed class CsvFileIndex : IDisposable, IAsyncDisposable
             chunkOffset += count;
         }
 
+        if (pendingQuote)
+        {
+            inQuotes = false;
+            quoteRecoveryOffsets.Clear();
+            quoteRecoveryFieldCounts.Clear();
+            recoveryFieldsThisLine = 0;
+        }
+        if (pendingQuotedCrOffset >= 0)
+            quoteRecoveryOffsets.Add(pendingQuotedCrOffset);
+
         if (recordStart < chunkOffset)
         {
             records.Add(recordStart);
             maxFields = Math.Max(maxFields, fields);
         }
+        if (inQuotes)
+        {
+            foreach (int recoveredFieldCount in quoteRecoveryFieldCounts)
+                maxFields = Math.Max(maxFields, recoveredFieldCount);
+            maxFields = Math.Max(maxFields, recoveryFieldsThisLine);
+            foreach (long offset in quoteRecoveryOffsets)
+            {
+                if (offset > recordStart && offset < chunkOffset)
+                    records.Add(offset);
+            }
+        }
 
         return (records, maxFields);
     }
+
+    private static bool IsQuoteTerminatorCode(uint code, char delimiter) =>
+        code == delimiter || code is '\r' or '\n';
 
     public bool TryGetCell(int row, int column, out string value)
     {

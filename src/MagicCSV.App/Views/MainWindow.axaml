@@ -47,6 +47,12 @@
                           IsEnabled="{Binding IsEditable}"
                           ToolTip.Tip="On: formula cells are saved as formulas (=LEFT(A1,3)). Off: they are saved as their results, which other programs can read." />
                 <Separator />
+                <MenuItem Header="Split CSV into _Chunks…" Click="OnSplitCsvClick" IsEnabled="{Binding CanRunFileOperation}" />
+                <MenuItem Header="_Merge CSV Files…" Click="OnMergeCsvClick" IsEnabled="{Binding CanRunFileOperation}" />
+                <MenuItem Header="Export Filtered _View…" Click="OnExportViewClick" IsEnabled="{Binding CanRunFileOperation}" />
+                <MenuItem Header="_SQL Query Console…" Click="OnSqlConsoleClick" IsEnabled="{Binding CanRunFileOperation}" />
+                <MenuItem Header="Compare Open _Tabs…" Click="OnCompareTabsClick" />
+                <Separator />
                 <MenuItem Header="E_xit" Click="OnExitClick" />
             </MenuItem>
             <MenuItem Header="_Edit" IsEnabled="{Binding IsEditable}">
@@ -74,13 +80,29 @@
                 <Separator />
                 <MenuItem Header="Clear All _Filters" Command="{Binding ClearAllFiltersCommand}" IsEnabled="{Binding HasFilters}" />
                 <Separator />
-                <MenuItem x:Name="TextToColumnsMenuItem" Header="_Text to Columns…" Click="OnTextToColumnsClick" />
+                <MenuItem x:Name="TextToColumnsMenuItem" Header="_Split Column…" Click="OnTextToColumnsClick" />
+                <MenuItem Header="_Merge Columns…" Click="OnMergeColumnsClick" />
+                <MenuItem Header="Trim Whitespace in Active Column" Click="OnTrimColumnClick" />
+                <MenuItem Header="Change Case in Active Column">
+                    <MenuItem Header="UPPERCASE" Click="OnUppercaseColumnClick" />
+                    <MenuItem Header="lowercase" Click="OnLowercaseColumnClick" />
+                    <MenuItem Header="Title Case" Click="OnTitleCaseColumnClick" />
+                </MenuItem>
+                <MenuItem Header="_Transpose Table" Click="OnTransposeTableClick" />
+                <MenuItem Header="Remove Duplicate _Rows…" Click="OnRemoveDuplicateRowsClick" />
                 <Separator />
                 <MenuItem Header="Con_vert Formulas to Values" Command="{Binding ConvertFormulasToValuesCommand}"
                           ToolTip.Tip="Replace every formula with its current result." />
             </MenuItem>
             <MenuItem Header="_View">
                 <MenuItem Header="_Font…" Click="OnFontClick" />
+                <Separator />
+                <MenuItem Header="_Freeze Panes" Click="OnFreezePanesClick"
+                          ToolTip.Tip="Freeze columns to the left of the active cell. Column headers already remain visible while scrolling." />
+                <MenuItem Header="Freeze First _Column" Click="OnFreezeFirstColumnClick" />
+                <MenuItem Header="_Unfreeze Panes" Click="OnUnfreezePanesClick" IsEnabled="{Binding HasFrozenColumns}" />
+                <Separator />
+                <MenuItem Header="Edit Cell in Side _Panel…" Click="OnMultilineCellEditorClick" IsEnabled="{Binding IsEditable}" />
                 <Separator />
                 <MenuItem Header="AutoFit _Column Width" Click="OnAutoFitColumnClick" IsEnabled="{Binding IsEditable}" />
                 <MenuItem Header="AutoFit _All Columns" Click="OnAutoFitAllClick" IsEnabled="{Binding IsEditable}" />
@@ -104,7 +126,7 @@
         <!-- Formula bar: the current cell's address and its contents as typed (formulas included). -->
         <Border DockPanel.Dock="Top" BorderThickness="0,0,0,1" Padding="4,3"
                 BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}">
-            <Grid ColumnDefinitions="64,Auto,*">
+            <Grid ColumnDefinitions="64,Auto,*,Auto">
                 <TextBlock Text="{Binding CurrentCellName}" VerticalAlignment="Center" HorizontalAlignment="Center"
                            FontSize="{DynamicResource GridFontSize}" ToolTip.Tip="Current cell. Formulas refer to cells by column letter and row number, e.g. A1." />
                 <TextBlock Grid.Column="1" Text="fx" FontStyle="Italic" Margin="8,0" VerticalAlignment="Center"
@@ -115,16 +137,45 @@
                          FontSize="{DynamicResource GridFontSize}" FontFamily="{DynamicResource GridFontFamily}"
                          MinHeight="0" Padding="5,2" VerticalContentAlignment="Center"
                          ToolTip.Tip="Type text, or a formula starting with = (e.g. =PROPER(TRIM(A1))). Enter to accept, Esc to cancel." />
+                <Button Grid.Column="3" x:Name="MultilineCellButton" Content="Edit multiline…"
+                        Click="OnMultilineCellEditorClick" Margin="8,0,0,0"
+                        ToolTip.Tip="Open the active cell in a multiline side editor." />
             </Grid>
         </Border>
 
         <!-- The sheet draws only the cells in view, so it can show A to XFD and 1,048,576 rows. -->
-        <Panel>
-            <views:SheetView x:Name="Sheet" />
-
-            <!-- Inline formula help (function list and argument tip), shown under the cell editor or formula bar. -->
-            <Popup x:Name="FormulaPopup" />
-        </Panel>
+        <Grid ColumnDefinitions="*,Auto">
+            <Panel Grid.Column="0">
+                <views:SheetView x:Name="Sheet" />
+                <!-- Inline formula help (function list and argument tip), shown under the cell editor or formula bar. -->
+                <Popup x:Name="FormulaPopup" />
+            </Panel>
+            <Border x:Name="MultilineCellPanel" Grid.Column="1" Width="340" IsVisible="False"
+                    Padding="12" BorderThickness="1,0,0,0"
+                    BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
+                    Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
+                <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="8">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock x:Name="MultilineCellAddress" Text="Cell" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" />
+                        <Button Grid.Column="1" Content="×" Click="OnCancelMultilineCellEditClick"
+                                ToolTip.Tip="Close without applying changes." />
+                    </Grid>
+                    <TextBlock Grid.Row="1" Text="Line breaks are preserved in the cell."
+                               Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                    <TextBox Grid.Row="2" x:Name="MultilineCellEditor" AcceptsReturn="True" TextWrapping="Wrap"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                             MinHeight="140" VerticalContentAlignment="Top"
+                             IsReadOnly="{Binding IsFormulaBarReadOnly}"
+                             ToolTip.Tip="Enter inserts a line break. Ctrl/Cmd+Enter applies the edit; Esc cancels." />
+                    <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                        <Button Content="Cancel" Click="OnCancelMultilineCellEditClick" />
+                        <Button Content="Apply" Classes="accent" IsEnabled="{Binding IsEditable}"
+                                Click="OnApplyMultilineCellEditClick" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
         </DockPanel>
     </DockPanel>
 </Window>

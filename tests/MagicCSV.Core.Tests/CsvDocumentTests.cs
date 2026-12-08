@@ -1,3 +1,4 @@
+using System.Text;
 using MagicCSV.Core;
 
 namespace MagicCSV.Core.Tests;
@@ -30,7 +31,18 @@ public class CsvDocumentTests
     public void ToText_preserves_detected_delimiter()
     {
         var doc = CsvDocument.FromText("a;b\n1;2");
-        Assert.Equal("a;b\r\n1;2", doc.ToText());
+        Assert.Equal("a;b\n1;2", doc.ToText());
+    }
+
+    [Fact]
+    public void Load_and_save_preserve_zip_codes_phone_numbers_and_timestamps_as_text()
+    {
+        const string input = "zip,phone,timestamp,id\n00501,+1-212-555-0100,2026-02-03T04:05:06Z,12345678901234567890";
+
+        var document = CsvDocument.FromText(input);
+
+        Assert.Equal(["00501", "+1-212-555-0100", "2026-02-03T04:05:06Z", "12345678901234567890"], document.Rows[0]);
+        Assert.Equal(input, document.ToText());
     }
 
     [Theory]
@@ -57,6 +69,22 @@ public class CsvDocumentTests
         var loaded = await CsvDocument.LoadAsync(ms, ct: TestContext.Current.CancellationToken);
         Assert.Equal(doc.Headers, loaded.Headers);
         Assert.Equal("hello, world", loaded.Rows[0][1]);
+    }
+
+    [Fact]
+    public async Task Load_and_save_preserve_utf16_encoding_and_lf_line_endings()
+    {
+        var encoding = new UnicodeEncoding(bigEndian: false, byteOrderMark: true);
+        const string input = "name,note\nZoë,hello";
+        byte[] bytes = [.. encoding.GetPreamble(), .. encoding.GetBytes(input)];
+
+        var document = await CsvDocument.LoadAsync(new MemoryStream(bytes), ct: TestContext.Current.CancellationToken);
+        using var output = new MemoryStream();
+        await document.SaveAsync(new NonClosingStream(output), TestContext.Current.CancellationToken);
+
+        Assert.Equal("\n", document.Options.NewLine);
+        Assert.Equal(encoding.CodePage, document.Options.TextEncoding.CodePage);
+        Assert.Equal(bytes, output.ToArray());
     }
 
     private sealed class NonClosingStream(Stream inner) : Stream

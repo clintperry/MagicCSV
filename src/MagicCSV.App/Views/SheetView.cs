@@ -57,7 +57,9 @@ public sealed class SheetView : Control
     private MainViewModel? _vm;
     private int _topRow, _leftColumn;
     private int _extentRow, _extentColumn;
-    private int _visibleRows = 1, _visibleColumns = 1;
+    private int _comparisonActiveRow, _comparisonActiveColumn;
+    private int _comparisonRowCount;
+    private int _visibleRows = 1, _visibleColumns = 1, _maxLeftColumn;
     private bool _syncingScrollBars, _settingActive;
 
     private double _rowHeight = 22, _headerHeight = 26, _rowHeaderWidth = 56;
@@ -70,6 +72,23 @@ public sealed class SheetView : Control
     private Drag? _drag;
 
     private enum DragKind { Cells, Columns, Rows, Resize, Fill }
+
+    public bool ComparisonMode { get; set; }
+    public int ComparisonRowCount
+    {
+        get => _comparisonRowCount;
+        set
+        {
+            _comparisonRowCount = Math.Max(0, value);
+            UpdateScrollBars();
+            InvalidateVisual();
+        }
+    }
+
+    public Func<int, int, bool>? DifferentCell { get; set; }
+    public Func<int, bool>? DifferentHeader { get; set; }
+    public Func<int, bool>? DifferentRow { get; set; }
+    public event Action<int, int>? ViewportChanged;
 
     private sealed class Drag(DragKind kind, int row, int column)
     {
@@ -168,8 +187,20 @@ public sealed class SheetView : Control
         }
     }
 
-    private int RowCount => _vm?.ViewRowCount ?? CsvDocument.MaxRows;
+    private int RowCount => ComparisonMode ? Math.Max(1, ComparisonRowCount) : _vm?.ViewRowCount ?? CsvDocument.MaxRows;
     private static int ColumnCount => CsvDocument.MaxColumns;
+    private int FrozenColumnCount => ComparisonMode ? 0 : Math.Clamp(_vm?.FrozenColumnCount ?? 0, 0, ColumnCount - 1);
+    private double FrozenColumnsWidth
+    {
+        get
+        {
+            double width = 0;
+            for (int c = 0; c < FrozenColumnCount; c++) width += ColumnWidth(c);
+            return width;
+        }
+    }
+
+    private double ScrollableAreaLeft => Math.Min(CellArea.Right, CellArea.Left + FrozenColumnsWidth);
 
     private void OnSheetChanged(object? sender, EventArgs e)
     {
@@ -182,7 +213,8 @@ public sealed class SheetView : Control
         CancelEdit(refocus: false);
         _widths.Clear();
         _hidden.Clear();
-        _topRow = _leftColumn = 0;
+        _topRow = 0;
+        _leftColumn = FrozenColumnCount;
         if (_vm is not null) SetActive(0, 0);
         _extentRow = _extentColumn = 0;
         UpdateScrollBars();
@@ -195,6 +227,7 @@ public sealed class SheetView : Control
         if (_settingActive) return;
         if (e.PropertyName is nameof(MainViewModel.SelectedRowIndex) or nameof(MainViewModel.CurrentColumnIndex))
         {
+            if (ComparisonMode) return;
             // Moved by the view model (insert, delete, filter): collapse the selection onto it.
             if (_editing) CancelEdit(refocus: false);
             _extentRow = ActiveRow;
@@ -202,16 +235,29 @@ public sealed class SheetView : Control
             ScrollIntoView(ActiveRow, ActiveColumn);
             InvalidateVisual();
         }
+        else if (e.PropertyName == nameof(MainViewModel.FrozenColumnCount))
+        {
+            _leftColumn = Math.Max(_leftColumn, FrozenColumnCount);
+            UpdateScrollBars();
+            InvalidateArrange();
+            InvalidateVisual();
+        }
     }
 
     // ----- Active cell and selection -----
 
-    public int ActiveRow => Math.Clamp(_vm?.SelectedRowIndex ?? 0, 0, RowCount - 1);
-    public int ActiveColumn => Math.Clamp(_vm?.CurrentColumnIndex ?? 0, 0, ColumnCount - 1);
+    public int ActiveRow => Math.Clamp(ComparisonMode ? _comparisonActiveRow : _vm?.SelectedRowIndex ?? 0, 0, RowCount - 1);
+    public int ActiveColumn => Math.Clamp(ComparisonMode ? _comparisonActiveColumn : _vm?.CurrentColumnIndex ?? 0, 0, ColumnCount - 1);
 
     private void SetActive(int row, int column)
     {
         if (_vm is null) return;
+        if (ComparisonMode)
+        {
+            _comparisonActiveRow = Math.Clamp(row, 0, RowCount - 1);
+            _comparisonActiveColumn = Math.Clamp(column, 0, ColumnCount - 1);
+            return;
+        }
         _settingActive = true;
         try
         {
@@ -248,7 +294,7 @@ public sealed class SheetView : Control
     {
         CommitEdit(refocus: true);
         Select(0, 0, RowCount - 1, ColumnCount - 1);
-        if (_vm is not null) _vm.StatusText = "Selected all cells";
+        if (!ComparisonMode && _vm is not null) _vm.StatusText = "Selected all cells";
     }
 
     public void SelectColumns(int from, int to) => Select(0, from, RowCount - 1, to);
@@ -276,6 +322,32 @@ public sealed class SheetView : Control
     }
 
     public bool HasHiddenColumns => _hidden.Count > 0;
+
+    public void FreezePanes()
+    {
+        if (_vm is null) return;
+        if (ActiveColumn == 0)
+        {
+            _vm.StatusText = "Select a cell to the right of the columns to freeze, then choose Freeze Panes.";
+            return;
+        }
+
+        SetFrozenColumnCount(ActiveColumn);
+    }
+
+    public void FreezeFirstColumn() => SetFrozenColumnCount(1);
+
+    public void UnfreezePanes() => SetFrozenColumnCount(0);
+
+    private void SetFrozenColumnCount(int count)
+    {
+        if (_vm is null) return;
+        count = Math.Clamp(count, 0, ColumnCount - 1);
+        _vm.FrozenColumnCount = count;
+        _vm.StatusText = count == 0
+            ? "Unfroze columns."
+            : $"Froze columns A through {CsvDocument.ColumnName(count - 1)}. Column headers stay visible.";
+    }
 
     public void HideColumns(int from, int to)
     {
@@ -373,11 +445,20 @@ public sealed class SheetView : Control
 
     private double ColumnLeft(int column)
     {
-        double x = _rowHeaderWidth;
-        if (column >= _leftColumn)
-            for (int c = _leftColumn; c < column; c++) x += ColumnWidth(c);
+        double x;
+        if (column < FrozenColumnCount)
+        {
+            x = CellArea.Left;
+            for (int c = 0; c < column; c++) x += ColumnWidth(c);
+            return x;
+        }
+
+        int firstScrollableColumn = Math.Max(_leftColumn, FrozenColumnCount);
+        x = CellArea.Left + FrozenColumnsWidth;
+        if (column >= firstScrollableColumn)
+            for (int c = firstScrollableColumn; c < column; c++) x += ColumnWidth(c);
         else
-            for (int c = column; c < _leftColumn; c++) x -= ColumnWidth(c);
+            for (int c = column; c < firstScrollableColumn; c++) x -= ColumnWidth(c);
         return x;
     }
 
@@ -391,13 +472,23 @@ public sealed class SheetView : Control
     /// <summary>The column at an x position right of the row headers (clamped to the sheet).</summary>
     private int ColumnAt(double x)
     {
-        double left = _rowHeaderWidth;
-        int c = _leftColumn;
-        if (x < left)
+        double frozenRight = CellArea.Left + FrozenColumnsWidth;
+        if (FrozenColumnCount > 0 && x < frozenRight)
         {
-            while (c > 0 && x < left) { c--; left -= ColumnWidth(c); }
-            return c;
+            double frozenLeft = CellArea.Left;
+            for (int frozenColumn = 0; frozenColumn < FrozenColumnCount; frozenColumn++)
+            {
+                double width = ColumnWidth(frozenColumn);
+                if (x < frozenLeft + width) return frozenColumn;
+                frozenLeft += width;
+            }
+            return FrozenColumnCount - 1;
         }
+
+        double scrollLeft = ScrollableAreaLeft;
+        int c = Math.Max(_leftColumn, FrozenColumnCount);
+        if (x < scrollLeft) return c;
+        double left = scrollLeft;
         while (c < ColumnCount - 1)
         {
             double w = ColumnWidth(c);
@@ -416,7 +507,7 @@ public sealed class SheetView : Control
 
     private Point? FillHandleCenter()
     {
-        if (_editing || !IsSingleCell) return null;
+        if (ComparisonMode || _editing || !IsSingleCell) return null;
         var rect = CellRect(ActiveRow, ActiveColumn);
         var area = CellArea;
         var corner = rect.BottomRight;
@@ -430,14 +521,19 @@ public sealed class SheetView : Control
     private void ScrollTo(int topRow, int leftColumn)
     {
         topRow = Math.Clamp(topRow, 0, Math.Max(0, RowCount - 1));
-        leftColumn = Math.Clamp(leftColumn, 0, ColumnCount - 1);
+        leftColumn = Math.Clamp(leftColumn, FrozenColumnCount, _maxLeftColumn);
         if (topRow == _topRow && leftColumn == _leftColumn) return;
         _topRow = topRow;
         _leftColumn = leftColumn;
         UpdateScrollBars();
         InvalidateArrange();
         InvalidateVisual();
+        if (ComparisonMode) ViewportChanged?.Invoke(topRow, leftColumn);
     }
+
+    public void SetViewport(int topRow, int leftColumn) => ScrollTo(topRow, leftColumn);
+
+    public void RefreshComparison() => InvalidateVisual();
 
     public void ScrollIntoView(int row, int column)
     {
@@ -445,8 +541,8 @@ public sealed class SheetView : Control
         if (row < top) top = row;
         else if (row >= top + _visibleRows) top = row - _visibleRows + 1;
 
-        if (column < left) left = column;
-        else
+        if (column >= FrozenColumnCount && column < left) left = column;
+        else if (column >= FrozenColumnCount)
         {
             double right = CellArea.Right, x = ColumnLeftFrom(left, column) + ColumnWidth(column);
             while (left < column && x > right)
@@ -460,7 +556,7 @@ public sealed class SheetView : Control
 
     private double ColumnLeftFrom(int left, int column)
     {
-        double x = _rowHeaderWidth;
+        double x = CellArea.Left + FrozenColumnsWidth;
         for (int c = left; c < column; c++) x += ColumnWidth(c);
         return x;
     }
@@ -469,15 +565,36 @@ public sealed class SheetView : Control
     {
         var area = CellArea;
         _visibleRows = Math.Max(1, (int)Math.Floor(area.Height / _rowHeight));
+        double scrollableWidth = Math.Max(0, area.Width - FrozenColumnsWidth);
         int columns = 0;
         double width = 0;
-        for (int c = _leftColumn; c < ColumnCount; c++)
+        for (int c = Math.Max(_leftColumn, FrozenColumnCount); c < ColumnCount; c++)
         {
-            width += ColumnWidth(c);
-            if (width > area.Width) break;
+            double columnWidth = ColumnWidth(c);
+            if (columnWidth == 0) continue;
+            if (width >= scrollableWidth) break;
+            width += columnWidth;
             columns++;
         }
         _visibleColumns = Math.Max(1, columns);
+
+        _maxLeftColumn = FrozenColumnCount;
+        if (scrollableWidth <= 0)
+            _maxLeftColumn = ColumnCount - 1;
+        else
+        {
+            double suffixWidth = 0;
+            for (int c = ColumnCount - 1; c >= FrozenColumnCount; c--)
+            {
+                suffixWidth += ColumnWidth(c);
+                if (suffixWidth >= scrollableWidth)
+                {
+                    _maxLeftColumn = c;
+                    break;
+                }
+            }
+        }
+        _leftColumn = Math.Clamp(_leftColumn, FrozenColumnCount, _maxLeftColumn);
 
         _syncingScrollBars = true;
         try
@@ -487,10 +604,11 @@ public sealed class SheetView : Control
             _vScroll.LargeChange = _visibleRows;
             _vScroll.Value = Math.Min(_topRow, _vScroll.Maximum);
 
-            _hScroll.Maximum = Math.Max(0, ColumnCount - _visibleColumns);
+            _hScroll.Minimum = FrozenColumnCount;
+            _hScroll.Maximum = _maxLeftColumn;
             _hScroll.ViewportSize = _visibleColumns;
             _hScroll.LargeChange = _visibleColumns;
-            _hScroll.Value = Math.Min(_leftColumn, _hScroll.Maximum);
+            _hScroll.Value = _leftColumn;
         }
         finally { _syncingScrollBars = false; }
     }
@@ -578,8 +696,17 @@ public sealed class SheetView : Control
         // Visible rows and columns (the last of each may be partly visible).
         int lastRow = Math.Min(RowCount - 1, _topRow + (int)Math.Ceiling(area.Height / _rowHeight));
         var columns = new List<(int Column, double X, double Width)>();
-        double cx = area.Left;
-        for (int c = _leftColumn; c < ColumnCount && cx < area.Right; c++)
+        double frozenX = area.Left;
+        for (int c = 0; c < FrozenColumnCount && frozenX < area.Right; c++)
+        {
+            double w = ColumnWidth(c);
+            if (w > 0) columns.Add((c, frozenX, w));
+            frozenX += w;
+        }
+
+        double scrollX = CellArea.Left + FrozenColumnsWidth;
+        double cx = scrollX;
+        for (int c = Math.Max(_leftColumn, FrozenColumnCount); c < ColumnCount && cx < area.Right; c++)
         {
             double w = ColumnWidth(c);
             if (w > 0) columns.Add((c, cx, w));
@@ -607,12 +734,14 @@ public sealed class SheetView : Control
             for (int r = _topRow; r <= lastRow; r++)
             {
                 double y = RowTop(r);
-                if (r < vm.TotalRowCount)
+                if (r < vm.TotalRowCount || ComparisonMode)
                 {
                     foreach (var (c, x, w) in columns)
                     {
-                        if (c >= vm.Columns.Count) break;
-                        var value = vm.DisplayAt(r, c);
+                        if (c >= vm.Columns.Count && !ComparisonMode) break;
+                        if (ComparisonMode && DifferentCell?.Invoke(r, c) == true)
+                            context.FillRectangle(new SolidColorBrush(Color.FromRgb(255, 214, 143), 0.55), new Rect(x, y, w, _rowHeight));
+                        var value = ComparisonMode ? vm.DocumentDisplayAt(r, c) : vm.DisplayAt(r, c);
                         if (value.Length == 0 || (_editing && r == _editRow && c == _editColumn)) continue;
                         var text = Format(CellText(value), foreground);
                         using (context.PushClip(new Rect(x, y, w, _rowHeight)))
@@ -633,7 +762,7 @@ public sealed class SheetView : Control
             {
                 var sel = SelectionRect(top, left, bottom, right);
                 context.DrawRectangle(null, selectionPen, sel.Deflate(0.5));
-                if (_vm?.IsEditable == true && FillHandleCenter() is { } corner)
+                if (!ComparisonMode && _vm?.IsEditable == true && FillHandleCenter() is { } corner)
                     context.FillRectangle(Brushes.Black, new Rect(corner.X - FillHandleSize / 2 - 0.5, corner.Y - FillHandleSize / 2 - 0.5, FillHandleSize, FillHandleSize));
             }
 
@@ -654,7 +783,9 @@ public sealed class SheetView : Control
             {
                 var rect = new Rect(x, 0, w, _headerHeight);
                 if (c >= left && c <= right) context.FillRectangle(headerSelected, rect);
-                bool button = vm.ShowsFilterButton(c);
+                if (ComparisonMode && DifferentHeader?.Invoke(c) == true)
+                    context.FillRectangle(new SolidColorBrush(Color.FromRgb(255, 214, 143), 0.55), rect);
+                bool button = !ComparisonMode && vm.ShowsFilterButton(c);
                 double textRight = x + w - (button ? FilterButtonSize + 6 : 2);
                 bool selectedColumn = IsWholeColumns && c >= left && c <= right;
                 var text = Format(vm.HeaderAt(c), foreground, selectedColumn ? FontWeight.SemiBold : FontWeight.Normal);
@@ -676,14 +807,26 @@ public sealed class SheetView : Control
                 double y = RowTop(r);
                 var rect = new Rect(0, y, _rowHeaderWidth, _rowHeight);
                 if (r >= top && r <= bottom) context.FillRectangle(headerSelected, rect);
+                if (ComparisonMode && DifferentRow?.Invoke(r) == true)
+                    context.FillRectangle(new SolidColorBrush(Color.FromRgb(255, 214, 143), 0.55), rect);
                 bool selectedRow = IsWholeRows && r >= top && r <= bottom;
-                var text = Format(vm.RowNumberAt(r).ToString(CultureInfo.CurrentCulture), foreground, selectedRow ? FontWeight.SemiBold : FontWeight.Normal);
+                int rowNumber = ComparisonMode ? r + 1 : vm.RowNumberAt(r);
+                var text = Format(rowNumber.ToString(CultureInfo.CurrentCulture), foreground, selectedRow ? FontWeight.SemiBold : FontWeight.Normal);
                 context.DrawText(text, new Point((_rowHeaderWidth - text.Width) / 2, y + (_rowHeight - text.Height) / 2));
                 double ly = Math.Floor(y + _rowHeight) - 0.5;
                 context.DrawLine(headerPen, new Point(0, ly), new Point(_rowHeaderWidth, ly));
             }
         }
         context.DrawLine(headerPen, new Point(_rowHeaderWidth - 0.5, 0), new Point(_rowHeaderWidth - 0.5, area.Bottom));
+        if (FrozenColumnCount > 0)
+        {
+            double dividerX = CellArea.Left + FrozenColumnsWidth - 0.5;
+            if (dividerX > CellArea.Left && dividerX < area.Right)
+            {
+                var frozenPen = new Pen(new SolidColorBrush(baseColor, 0.55), 2);
+                context.DrawLine(frozenPen, new Point(dividerX, 0), new Point(dividerX, area.Bottom));
+            }
+        }
 
         // Corner: a small triangle, like Excel's select-all button.
         var tri = new StreamGeometry();
@@ -708,8 +851,12 @@ public sealed class SheetView : Control
         int firstRow = Math.Max(top, _topRow - 1), lastRow = Math.Min(bottom, _topRow + _visibleRows + 2);
         double y1 = top < firstRow ? area.Top - 10 : RowTop(top);
         double y2 = bottom > lastRow ? area.Bottom + 10 : RowTop(bottom + 1);
-        double x1 = left < _leftColumn - 1 ? area.Left - 10 : ColumnLeft(left);
-        double x2 = right > _leftColumn + _visibleColumns + 2 ? area.Right + 10 : ColumnLeft(right) + ColumnWidth(right);
+        double x1 = left >= FrozenColumnCount && left < _leftColumn - 1
+            ? ScrollableAreaLeft - 10
+            : ColumnLeft(left);
+        double x2 = right >= FrozenColumnCount && right > _leftColumn + _visibleColumns + 2
+            ? area.Right + 10
+            : ColumnLeft(right) + ColumnWidth(right);
         if (y2 < y1) y2 = y1;
         if (x2 < x1) x2 = x1;
         return new Rect(x1, y1, x2 - x1, y2 - y1);
@@ -876,7 +1023,7 @@ public sealed class SheetView : Control
             {
                 if (IsOverFillHandle(p))
                 {
-                    var mode = e.KeyModifiers.HasFlag(CommandModifier) ? FillMode.Copy : FillMode.Series;
+                    var mode = e.KeyModifiers.HasFlag(CommandModifier) ? FillMode.Series : FillMode.Copy;
                     if (e.ClickCount >= 2)
                     {
                         _drag = null;
@@ -1000,7 +1147,7 @@ public sealed class SheetView : Control
         base.OnPointerReleased(e);
         if (_drag is not { } drag) return;
         e.Handled = true;
-        var mode = e.KeyModifiers.HasFlag(CommandModifier) ? FillMode.Copy : FillMode.Series;
+        var mode = e.KeyModifiers.HasFlag(CommandModifier) ? FillMode.Series : FillMode.Copy;
         EndDrag();
         e.Pointer.Capture(null);
 
@@ -1043,10 +1190,13 @@ public sealed class SheetView : Control
             case Key.PageUp: Move(-_visibleRows, 0, shift, false); break;
             case Key.PageDown: Move(_visibleRows, 0, shift, false); break;
             case Key.Tab: Move(0, shift ? -1 : 1, false, false); break;
-            case Key.Enter when !shift && !command: Move(1, 0, false, false); break;
+            case Key.Enter when !command: Move(shift ? -1 : 1, 0, false, false); break;
             case Key.Home when command: MoveTo(0, 0, shift); break;
             case Key.Home: MoveTo(shift ? _extentRow : ActiveRow, 0, shift); break;
             case Key.End when command: MoveTo(Math.Max(0, _vm.TotalRowCount - 1), Math.Max(0, _vm.Columns.Count - 1), shift); break;
+            case Key.Space when shift && command: SelectAll(); break;
+            case Key.Space when shift: SelectRows(ActiveRow, ActiveRow); break;
+            case Key.Space when e.KeyModifiers.HasFlag(KeyModifiers.Control): SelectColumns(ActiveColumn, ActiveColumn); break;
             case Key.F2: BeginEdit(null); break;
             case Key.A when command: SelectAll(); break;
             default: return;
@@ -1100,6 +1250,7 @@ public sealed class SheetView : Control
     {
         int last = RowCount - 1, dataEnd = _vm!.TotalRowCount;
         if (dir > 0 && row >= dataEnd - 1) return last;
+        if (_vm.IsLargeFile) return dir > 0 ? Math.Max(0, dataEnd - 1) : 0;
         if (dir < 0 && row > dataEnd) row = dataEnd; // nothing but empty rows above, down to the data
         bool here = HasValue(row, column), next = row + dir >= 0 && row + dir <= last && HasValue(row + dir, column);
         if (here && next)
@@ -1117,6 +1268,7 @@ public sealed class SheetView : Control
         int last = ColumnCount - 1, dataEnd = _vm!.Columns.Count;
         if (row >= _vm.TotalRowCount) return dir > 0 ? last : 0;
         if (dir > 0 && column >= dataEnd - 1) return last;
+        if (_vm.IsLargeFile) return dir > 0 ? Math.Max(0, dataEnd - 1) : 0;
         if (dir < 0 && column > dataEnd) column = dataEnd;
         bool here = HasValue(row, column), next = column + dir >= 0 && column + dir <= last && HasValue(row, column + dir);
         if (here && next)
@@ -1139,7 +1291,7 @@ public sealed class SheetView : Control
     /// </summary>
     public void BeginEdit(string? typed)
     {
-        if (_vm is null || !_vm.IsEditable || _editing) return;
+        if (ComparisonMode || _vm is null || !_vm.IsEditable || _editing) return;
         _editRow = ActiveRow;
         _editColumn = ActiveColumn;
         _extentRow = _editRow;

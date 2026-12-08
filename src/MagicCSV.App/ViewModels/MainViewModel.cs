@@ -6,6 +6,7 @@ using CommunityToolkit.Mvvm.Input;
 using MagicCSV.App.Services;
 using MagicCSV.Core;
 using MagicCSV.Core.Formulas;
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace MagicCSV.App.ViewModels;
@@ -108,10 +109,15 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     public partial bool IsLargeFile { get; set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasFrozenColumns))]
+    public partial int FrozenColumnCount { get; set; }
+
+    [ObservableProperty]
     public partial bool IsBusy { get; set; }
 
     public bool IsEditable => !IsLargeFile && !IsBusy;
     public bool IsFormulaBarReadOnly => !IsEditable;
+    public bool CanRunFileOperation => !IsBusy;
 
     partial void OnIsLargeFileChanged(bool value) => NotifyEditabilityChanged();
     partial void OnIsBusyChanged(bool value) => NotifyEditabilityChanged();
@@ -120,6 +126,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         OnPropertyChanged(nameof(IsEditable));
         OnPropertyChanged(nameof(IsFormulaBarReadOnly));
+        OnPropertyChanged(nameof(CanRunFileOperation));
         UndoCommand.NotifyCanExecuteChanged();
         RedoCommand.NotifyCanExecuteChanged();
     }
@@ -147,6 +154,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     public int RowCount => Rows.Count;
     public int TotalRowCount => _largeFile?.RowCount ?? _allRows.Count;
     public int ColumnCount => Columns.Count;
+    public int DataRowCount => TotalRowCount;
+    public int DataColumnCount => Columns.Count;
 
     /// <summary>"20 rows" or, when filtered, "5 of 20 rows".</summary>
     public string RowSummary => IsLargeFile
@@ -155,6 +164,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
     public bool HasFilters => ViewState.HasFilters;
     public bool HasSort => ViewState.HasSort;
+    public bool HasFrozenColumns => FrozenColumnCount > 0;
 
     [RelayCommand]
     private void New()
@@ -311,7 +321,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
         ColumnsReset?.Invoke(this, EventArgs.Empty);
         RefreshView();
-        SelectedRowIndex = Math.Clamp(selected, 0, ViewRowCount - 1);
+        SelectedRowIndex = ViewRowCount == 0 ? -1 : Math.Clamp(selected, 0, ViewRowCount - 1);
         OnPropertyChanged(nameof(ColumnCount));
         Touch();
     }
@@ -406,6 +416,245 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         var file = await _files.SaveCsvAsync(FileName);
         if (file is null) return;
         await WriteToAsync(file);
+    }
+
+    public async Task SplitCurrentFileAsync(int rowsPerChunk, bool repeatHeader)
+    {
+        if (_files is null || IsBusy) return;
+        if (rowsPerChunk <= 0)
+        {
+            StatusText = "Rows per chunk must be greater than zero.";
+            return;
+        }
+
+        var folder = await _files.PickOutputFolderAsync();
+        if (folder is null) return;
+
+        string sourceName = Path.GetFileNameWithoutExtension(FileName);
+        if (string.IsNullOrWhiteSpace(sourceName)) sourceName = "CSV";
+        var reservedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string CreatePartName(int part)
+        {
+            string stem = $"{sourceName}_part{part:000}";
+            string candidate = $"{stem}.csv";
+            int suffix = 2;
+            while (!reservedNames.Add(candidate))
+                candidate = $"{stem}_{suffix++}.csv";
+            return candidate;
+        }
+
+        IsBusy = true;
+        try
+        {
+            await foreach (var item in folder.GetItemsAsync())
+            {
+                using (item)
+                    reservedNames.Add(item.Name);
+            }
+
+            CsvSplitResult result;
+            if (_largeFile is not null && _currentFile is not null)
+            {
+                await using var input = await _currentFile.OpenReadAsync();
+                result = await Task.Run(() => CsvFileOperations.Split(input,
+                    part => CreateOutputStream(folder, CreatePartName(part)),
+                    rowsPerChunk, repeatHeader));
+            }
+            else
+            {
+                bool asValues = !SaveFormulas && _hasFormulas && ScanForFormulas(parsedOnly: true);
+                IReadOnlyList<IReadOnlyList<string>> rows = (asValues ? DisplayRows() : _document.Rows)
+                    .Select(row => (IReadOnlyList<string>)row.ToArray())
+                    .ToArray();
+                var headers = _document.Headers.ToArray();
+                var options = _document.Options;
+                result = await Task.Run(() => CsvFileOperations.SplitRows(headers, rows, options,
+                    part => CreateOutputStream(folder, CreatePartName(part)),
+                    rowsPerChunk, repeatHeader));
+            }
+
+            StatusText = result.FileCount == 0
+                ? "No CSV records to split."
+                : $"Split {result.DataRows:N0} data rows into {result.FileCount:N0} files.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Could not split {FileName}: {ex.Message}";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    public Task<IReadOnlyList<IStorageFile>> PickCsvFilesForSqlAsync() =>
+        _files?.OpenCsvFilesAsync("Select CSV files to add to SQL")
+        ?? Task.FromResult<IReadOnlyList<IStorageFile>>([]);
+
+    public async Task<CsvSqlTableInfo> AddToSqlSessionAsync(CsvSqlQuerySession session, CancellationToken cancellationToken)
+    {
+        if (IsBusy)
+            throw new InvalidOperationException($"Wait for the current operation on {FileName} to finish before querying it.");
+
+        if (_largeFile is not null && _currentFile is not null)
+        {
+            await using var input = await _currentFile.OpenReadAsync();
+            return await Task.Run(() => session.AddCsv(FileName, input, cancellationToken), cancellationToken);
+        }
+
+        var headers = _document.Headers.ToArray();
+        IReadOnlyList<IReadOnlyList<string>> rows = _document.Rows
+            .Select(row => (IReadOnlyList<string>)row)
+            .ToArray();
+        return await Task.Run(() => session.AddRows(FileName, headers, rows, cancellationToken), cancellationToken);
+    }
+
+    public async Task<string?> SaveSqlResultAsAsync(string sourcePath)
+    {
+        if (_files is null) return "File access is unavailable.";
+        var destination = await _files.SaveCsvAsync(Path.GetFileName(sourcePath));
+        if (destination is null) return null;
+
+        Stream? input = null;
+        Stream? output = null;
+        try
+        {
+            string? destinationPath = destination.Path?.LocalPath;
+            if (destinationPath is not null &&
+                string.Equals(Path.GetFullPath(sourcePath), Path.GetFullPath(destinationPath), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Choose a different destination for the SQL results.");
+
+            input = File.OpenRead(sourcePath);
+            output = await destination.OpenWriteAsync();
+            output.SetLength(0);
+            await input.CopyToAsync(output);
+            StatusText = $"Saved SQL results to {destination.Name}.";
+            return StatusText;
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Could not save SQL results: {ex.Message}";
+            return StatusText;
+        }
+        finally
+        {
+            if (input is not null)
+                await input.DisposeAsync();
+            if (output is not null)
+                await output.DisposeAsync();
+        }
+    }
+
+    public async Task MergeCsvFilesAsync()
+    {
+        if (_files is null || IsBusy) return;
+        var files = await _files.OpenCsvFilesAsync("Select CSV files to merge");
+        if (files.Count < 2)
+        {
+            if (files.Count == 1) StatusText = "Select at least two CSV files to merge.";
+            return;
+        }
+
+        try
+        {
+            var schemas = new List<CsvFileSchema>(files.Count);
+            foreach (var file in files)
+            {
+                await using var input = await file.OpenReadAsync();
+                schemas.Add(await Task.Run(() => CsvRecordReader.ReadSchema(input)));
+            }
+            CsvFileOperations.ValidateMergeSchemas(schemas);
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Could not merge CSV files: {ex.Message}";
+            return;
+        }
+
+        var destination = await _files.SaveCsvAsync("Merged.csv");
+        if (destination is null) return;
+        if (files.Any(file => SameFile(file, destination)))
+        {
+            StatusText = "Choose a new output file; merged output cannot replace one of its input files.";
+            return;
+        }
+
+        IsBusy = true;
+        var inputs = new List<Stream>(files.Count);
+        Stream? output = null;
+        try
+        {
+            foreach (var file in files)
+                inputs.Add(await file.OpenReadAsync());
+            output = await destination.OpenWriteAsync();
+            output.SetLength(0);
+            var result = await Task.Run(() => CsvFileOperations.Merge(inputs, output));
+            StatusText = $"Merged {result.FileCount:N0} files ({result.DataRows:N0} data rows) into {destination.Name}.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Could not merge CSV files: {ex.Message}";
+        }
+        finally
+        {
+            foreach (var input in inputs)
+                await input.DisposeAsync();
+            if (output is not null)
+                await output.DisposeAsync();
+            IsBusy = false;
+        }
+    }
+
+    public async Task ExportFilteredViewAsync()
+    {
+        if (_files is null || IsBusy) return;
+        string suggestedName = $"{Path.GetFileNameWithoutExtension(FileName)}_view.csv";
+        var destination = await _files.SaveCsvAsync(suggestedName);
+        if (destination is null) return;
+        if (_currentFile is not null && SameFile(_currentFile, destination))
+        {
+            StatusText = "Choose a new output file; exporting a view cannot replace the open CSV.";
+            return;
+        }
+
+        IsBusy = true;
+        Stream? input = null;
+        Stream? output = null;
+        try
+        {
+            output = await destination.OpenWriteAsync();
+            output.SetLength(0);
+            long rowCount;
+            if (_largeFile is not null && _currentFile is not null)
+            {
+                input = await _currentFile.OpenReadAsync();
+                rowCount = await Task.Run(() => CsvFileOperations.ExportAll(input, output));
+            }
+            else
+            {
+                bool asValues = !SaveFormulas && _hasFormulas && ScanForFormulas(parsedOnly: true);
+                var rows = Rows.Select(row => (IReadOnlyList<string>)(asValues
+                    ? Enumerable.Range(0, row.Cells.Count).Select(column => row.Display[column]).ToArray()
+                    : row.Cells.ToArray())).ToArray();
+                var headers = Columns.ToArray();
+                var options = _document.Options;
+                rowCount = await Task.Run(() => CsvFileOperations.ExportView(output, headers, rows, options));
+            }
+
+            StatusText = $"Exported {rowCount:N0} displayed rows to {destination.Name}.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Could not export the displayed view: {ex.Message}";
+        }
+        finally
+        {
+            if (input is not null)
+                await input.DisposeAsync();
+            if (output is not null)
+                await output.DisposeAsync();
+            IsBusy = false;
+        }
     }
 
     [RelayCommand]
@@ -790,6 +1039,150 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             : $"Split into {added + 1} columns";
     }
 
+    public void TrimActiveColumn(int column) =>
+        TransformActiveColumn(column, "Trim Whitespace", value => value.Trim(), "trimmed");
+
+    public void ChangeActiveColumnCase(int column, CsvTextCase textCase)
+    {
+        var textInfo = CultureInfo.CurrentCulture.TextInfo;
+        TransformActiveColumn(column, $"Change Case to {textCase}", value => textCase switch
+        {
+            CsvTextCase.Upper => textInfo.ToUpper(value),
+            CsvTextCase.Lower => textInfo.ToLower(value),
+            CsvTextCase.Title => textInfo.ToTitleCase(textInfo.ToLower(value)),
+            _ => throw new ArgumentOutOfRangeException(nameof(textCase)),
+        }, "changed");
+    }
+
+    private void TransformActiveColumn(int column, string description, Func<string, string> transform, string resultVerb)
+    {
+        if (!IsEditable || column < 0 || column >= Columns.Count) return;
+
+        var changes = new List<(RowViewModel Row, string Value)>();
+        foreach (var row in _allRows)
+        {
+            string value = row[column];
+            if (FormulaEngine.LooksLikeFormula(value)) continue;
+            string converted = transform(value);
+            if (converted != value) changes.Add((row, converted));
+        }
+
+        if (changes.Count == 0)
+        {
+            StatusText = $"{description}: no text changed in {Columns[column]}";
+            return;
+        }
+
+        RecordCells(description, () =>
+        {
+            foreach (var (row, value) in changes)
+                row[column] = value;
+        });
+        RefreshView();
+        StatusText = $"{description}: {resultVerb} {changes.Count:N0} cell(s) in {Columns[column]}";
+    }
+
+    public int MergeColumns(IReadOnlyCollection<int> columns, string separator)
+    {
+        if (!IsEditable) return 0;
+        int[] selected = columns.Distinct().Order().ToArray();
+        if (selected.Length < 2 || selected.Any(column => column < 0 || column >= Columns.Count))
+        {
+            StatusText = "Select at least two valid columns to merge.";
+            return 0;
+        }
+
+        int removed = 0;
+        RecordStructural("Merge Columns", () =>
+        {
+            var displayRows = _hasFormulas ? DisplayRows() : null;
+            for (int row = 0; row < _document.RowCount; row++)
+                foreach (int column in selected)
+                    if (FormulaEngine.LooksLikeFormula(_document.Rows[row][column]))
+                        _document.Rows[row][column] = displayRows![row][column];
+
+            removed = CsvTableOperations.MergeColumns(_document, selected, separator);
+            ViewState.Clear();
+            FrozenColumnCount = 0;
+            _hasFormulas = ScanForFormulas();
+            Columns.Clear();
+            foreach (string header in _document.Headers) Columns.Add(header);
+            CurrentColumnIndex = Math.Min(selected[0], Columns.Count - 1);
+            RefreshAfterColumnChange();
+            RefreshView();
+        });
+
+        StatusText = removed == 0
+            ? "Select at least two columns to merge."
+            : $"Merged {selected.Length} columns into {Columns[Math.Min(selected[0], Columns.Count - 1)]}; sort and filters were cleared.";
+        return removed;
+    }
+
+    public int RemoveDuplicateRows(IReadOnlyCollection<int> columns)
+    {
+        if (!IsEditable) return 0;
+        int[] selected = columns.Distinct().ToArray();
+        if (selected.Length == 0 || selected.Any(column => column < 0 || column >= Columns.Count))
+        {
+            StatusText = "Select at least one valid column for duplicate detection.";
+            return 0;
+        }
+
+        int removed = 0;
+        RecordStructural("Remove Duplicate Rows", () =>
+        {
+            removed = CsvTableOperations.RemoveDuplicateRows(_document, selected);
+            if (removed > 0)
+                RebuildFromDocument();
+        });
+        StatusText = removed == 0
+            ? "No duplicate rows found."
+            : $"Removed {removed:N0} duplicate row(s); kept the first occurrence.";
+        return removed;
+    }
+
+    public bool TransposeTable()
+    {
+        if (!IsEditable) return false;
+        int outputColumns = _document.Options.HasHeader ? _document.RowCount + 1 : _document.RowCount;
+        int outputRows = _document.Options.HasHeader ? _document.ColumnCount - 1 : _document.ColumnCount;
+        if (_document.ColumnCount == 0 || (!_document.Options.HasHeader && _document.RowCount == 0))
+        {
+            StatusText = "There is no table data to transpose.";
+            return false;
+        }
+        if (outputColumns > CsvDocument.MaxColumns || outputRows > CsvDocument.MaxRows)
+        {
+            StatusText = "The transposed table would exceed the supported row or column limit.";
+            return false;
+        }
+
+        bool transposed = false;
+        bool convertedFormulas = _hasFormulas;
+        RecordStructural("Transpose Table", () =>
+        {
+            var displayRows = _hasFormulas ? DisplayRows() : null;
+            for (int row = 0; row < _document.RowCount; row++)
+                for (int column = 0; column < _document.ColumnCount; column++)
+                    if (FormulaEngine.LooksLikeFormula(_document.Rows[row][column]))
+                        _document.Rows[row][column] = displayRows![row][column];
+
+            transposed = CsvTableOperations.Transpose(_document);
+            if (!transposed) return;
+            ViewState.Clear();
+            FrozenColumnCount = 0;
+            _hasFormulas = false;
+            CurrentColumnIndex = Math.Clamp(CurrentColumnIndex, 0, _document.ColumnCount - 1);
+            RebuildFromDocument();
+        });
+
+        if (transposed)
+            StatusText = convertedFormulas
+                ? "Table transposed; formulas were converted to their displayed values and sort and filters were cleared."
+                : "Table transposed; sort and filters were cleared.";
+        return transposed;
+    }
+
     // ----- Header context menu operations -----
 
     /// <summary>Deletes the given grid rows (in one undo step).</summary>
@@ -1069,6 +1462,31 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         return IsCell(row, column) ? Rows[row][column] : string.Empty;
     }
 
+    /// <summary>Returns a raw document cell, or null while a large-file row is loading.</summary>
+    public string? TryGetDocumentCell(int row, int column)
+    {
+        if (row < 0 || row >= TotalRowCount || column < 0 || column >= Columns.Count)
+            return string.Empty;
+        if (_largeFile is { } large)
+        {
+            if (large.TryGetCell(row, column, out string value))
+                return value;
+            RequestLargeRow(large, row);
+            return null;
+        }
+        return _document.Rows[row][column];
+    }
+
+    /// <summary>Returns a cell in file order, with formulas shown as their calculated values.</summary>
+    public string DocumentDisplayAt(int row, int column)
+    {
+        if (row < 0 || row >= TotalRowCount || column < 0 || column >= Columns.Count)
+            return string.Empty;
+        if (_largeFile is not null)
+            return TryGetDocumentCell(row, column) ?? string.Empty;
+        return _allRows[row].Display[column];
+    }
+
     private void RequestLargeRow(CsvFileIndex file, int row)
     {
         if (_largeRowsFailed.Contains(row)) return;
@@ -1214,6 +1632,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         _allRows.Clear();
         Rows = [];
         ViewState.Clear();
+        FrozenColumnCount = 0;
         FileName = file.Name;
         IsLargeFile = true;
         _columnHasData = null;
@@ -1253,6 +1672,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             _allRows.Add(new RowViewModel(cells, OnCellChanged, DisplayText) { SourceIndex = _allRows.Count });
 
         ViewState.Clear();
+        FrozenColumnCount = 0;
         FileName = file?.Name ?? "Untitled.csv";
         _columnHasData = null;
         DocumentLoaded?.Invoke(this, EventArgs.Empty);
@@ -1271,6 +1691,35 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         _largeFile = null;
         _largeRowsLoading.Clear();
         _largeRowsFailed.Clear();
+    }
+
+    private static Stream CreateOutputStream(IStorageFolder folder, string name)
+    {
+        var completion = new TaskCompletionSource<Stream>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Dispatcher.UIThread.Post(async () =>
+        {
+            try
+            {
+                var file = await folder.CreateFileAsync(name)
+                    ?? throw new IOException($"Could not create output file '{name}'.");
+                var stream = await file.OpenWriteAsync();
+                stream.SetLength(0);
+                completion.SetResult(stream);
+            }
+            catch (Exception ex)
+            {
+                completion.SetException(ex);
+            }
+        });
+        return completion.Task.GetAwaiter().GetResult();
+    }
+
+    private static bool SameFile(IStorageFile first, IStorageFile second)
+    {
+        string? firstPath = first.Path?.AbsoluteUri;
+        string? secondPath = second.Path?.AbsoluteUri;
+        return firstPath is not null && secondPath is not null &&
+            string.Equals(firstPath, secondPath, StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task WriteToAsync(IStorageFile file)

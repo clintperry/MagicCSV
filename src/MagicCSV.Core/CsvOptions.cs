@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace MagicCSV.Core;
 
 /// <summary>
@@ -18,4 +20,7 @@ public sealed record CsvOptions
 
     /// <summary>Line terminator used when writing.</summary>
     public string NewLine { get; init; } = "\r\n";
+
+    /// <summary>Text encoding used when writing. Input readers replace this with the detected encoding.</summary>
+    public Encoding TextEncoding { get; init; } = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 }
