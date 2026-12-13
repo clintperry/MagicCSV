@@ -1,8 +1,19 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="MagicCSV.App.App"
+             Name="MagicCSV"
              RequestedThemeVariant="Default">
              <!-- "Default" ThemeVariant follows system theme variant. "Dark" or "Light" are other available options. -->
+
+    <!-- macOS application menu (the bold "MagicCSV" menu). Without this Avalonia shows "About Avalonia";
+         Services, Hide, Hide Others, Show All and Quit are added after these items by Avalonia. -->
+    <NativeMenu.Menu>
+        <NativeMenu>
+            <NativeMenuItem Header="About MagicCSV" Click="OnAboutMenuClick" />
+            <NativeMenuItemSeparator />
+            <NativeMenuItem Header="Font…" Click="OnFontMenuClick" />
+        </NativeMenu>
+    </NativeMenu.Menu>
 
     <Application.Resources>
         <!-- Grid display font. Replaced at startup and from View > Font… (see DisplaySettings). -->

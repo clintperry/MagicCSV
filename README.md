@@ -37,6 +37,8 @@ The `win-x64`, `linux-x64`, and `osx-arm64` profiles are in `src/MagicCSV.App/Pr
 
 On first launch the native Skia and HarfBuzz libraries are unpacked to a per-user cache, so the first start is slightly slower than later ones. The `.app` bundle and disk image are created on macOS; the packaging script uses the macOS `sips`, `iconutil`, and `hdiutil` tools.
 
+**macOS.** The packaged app registers for `.csv`, `.tsv`/`.tab` and plain-text files, so it appears under Finder's **Open With** and opens files you double-click or drop on its Dock icon. After installing a new build, copy it to Applications (replacing the old one) so Launch Services picks up the file types. Control+click works as a right-click in the grid, menus and shortcuts use Cmd, the application menu has **About MagicCSV**, and quitting with Cmd+Q asks before discarding unsaved tabs. On Windows and Linux, files passed on the command line (for example by "Open with") open in their own tabs.
+
 The **Release** GitHub Actions workflow builds all three platforms. Run it from the Actions tab to download the builds as artifacts, or push a tag such as `v1.0.0` to attach them to a GitHub release. On Linux, run `chmod +x` on the downloaded executable. The macOS `.dmg` contains `MagicCSV.app`; drag the app to Applications to install it. The macOS app targets Apple Silicon and is not signed or notarized, so on first launch use right-click > Open to approve it in Gatekeeper.
 
 ## Editing
@@ -45,7 +47,8 @@ The **Release** GitHub Actions workflow builds all three platforms. Run it from 
 - Start typing to replace a cell, F2 to edit in place, Esc to cancel
 - Use **Edit multiline…** beside the formula bar (or View > Edit Cell in Side Panel) to inspect and edit embedded line breaks. Enter inserts a line break; Ctrl/Cmd+Enter applies, and Esc cancels.
 - Ctrl/Cmd+Arrow jumps to the edge of a data block; Ctrl/Cmd+Home and Ctrl/Cmd+End jump to the first and last data cells. Shift+Arrow extends a selection, Shift+Space selects a row, and Ctrl+Space selects a column. Enter / Shift+Enter moves down / up.
-- Ctrl/Cmd+Shift+P opens the fuzzy command palette; Ctrl/Cmd+H opens Find and Replace. Ctrl/Cmd+PageUp / PageDown switches tabs.
+- Ctrl/Cmd+Shift+P opens the fuzzy command palette; Ctrl/Cmd+H opens Find and Replace. Ctrl/Cmd+PageUp / PageDown switches tabs, and Ctrl/Cmd+W closes the active tab.
+- Ctrl/Cmd+Shift+L (or Data > Filter Active Column…) opens the sort and filter list for the active column.
 - Delete / Backspace clears the current cell
 - Ctrl/Cmd+C, X, V copy, cut and paste; pasting a tab-separated block (e.g. from Excel) fills a range and grows the sheet
 - Ctrl/Cmd+N creates a new tab; Ctrl/Cmd+O opens a CSV in its own tab. Each tab keeps its own edits, filters, and undo history. Save a tab before closing it. Ctrl/Cmd+S and Shift+S save and Save As for the active tab.
@@ -89,4 +92,4 @@ Type `=` in a cell to write an Excel-style formula. The cell shows the result; F
 
 CSV fields are stored as text without number or date inference, preserving ZIP codes, phone numbers, long identifiers and timestamps exactly as written. Opening a file auto-detects comma, semicolon, tab or pipe delimiters, standard or single-quote qualifiers, LF/CRLF line endings, and UTF-8/UTF-16 encodings; saves preserve the detected format. Rows with inconsistent field counts are padded to the widest row. Unmatched opening quotes are kept as text and subsequent physical lines are recovered as records; quotes embedded in quoted values are treated as text when they cannot be valid closers.
 
-Files 8 MiB or larger use a streaming index and load cell values on demand into a bounded cache; the grid still renders only visible cells. This low-memory mode is read-only, so editing, sorting and filtering are disabled for those files.
+Files 32 MiB or larger use a streaming index and load cell values on demand into a bounded cache; the grid still renders only visible cells. This low-memory mode is read-only, so editing, sorting and filtering are disabled for those files until you choose **File > Load Entire File for Editing** (also in the Edit and Data menus and the command palette), which loads the whole file into memory. Expect roughly 14× the file size in memory.

@@ -64,7 +64,29 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable
             return;
         }
 
+        // Opening a file into a fresh window replaces the empty Untitled tab instead of sitting beside it.
+        var blank = Documents.Count == 1 && Documents[0].Document.IsBlank ? Documents[0] : null;
         AddDocument(document, activate: true);
+        if (blank is not null)
+            Close(blank);
+    }
+
+    /// <summary>
+    /// Opens files handed to the app by the operating system (Finder "Open With", double-click,
+    /// dropping on the Dock icon, or command-line arguments). A file that is already open is activated.
+    /// </summary>
+    public async Task OpenFilesAsync(IEnumerable<IStorageFile> files)
+    {
+        foreach (var file in files)
+        {
+            var existing = Documents.FirstOrDefault(tab => tab.Document.IsShowingFile(file));
+            if (existing is not null)
+            {
+                Activate(existing);
+                continue;
+            }
+            await OpenInNewTabAsync(file);
+        }
     }
 
     private void AddDocument(MainViewModel document, bool activate)

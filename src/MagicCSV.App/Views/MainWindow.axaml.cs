@@ -73,6 +73,33 @@ public partial class MainWindow : Window
         Sheet.Focus();
     }
 
+    private bool _closeConfirmed;
+
+    /// <summary>
+    /// Asks before closing (File > Exit, the window's close button, or Cmd+Q on macOS) when a tab has
+    /// unsaved changes, so they aren't silently lost.
+    /// </summary>
+    protected override async void OnClosing(WindowClosingEventArgs e)
+    {
+        base.OnClosing(e);
+        if (e.Cancel || _closeConfirmed || _workspace is null) return;
+
+        Sheet.CommitEdit(refocus: false);
+        CommitFormulaBar(refocusSheet: false);
+        var dirty = _workspace.Documents.Where(tab => tab.Document.IsDirty).Select(tab => tab.Document.FileName).ToList();
+        if (dirty.Count == 0) return;
+
+        e.Cancel = true;
+        string names = dirty.Count == 1 ? dirty[0] : $"{dirty.Count} tabs ({string.Join(", ", dirty.Take(3))}{(dirty.Count > 3 ? ", …" : "")})";
+        bool quit = await new ConfirmDialog("Unsaved Changes",
+            $"{names} {(dirty.Count == 1 ? "has" : "have")} unsaved changes. Close MagicCSV and discard them?",
+            "Discard and Close").ShowDialog<bool>(this);
+        if (!quit) return;
+
+        _closeConfirmed = true;
+        Close();
+    }
+
     protected override void OnClosed(EventArgs e)
     {
         _workspace?.Dispose();
@@ -152,9 +179,15 @@ public partial class MainWindow : Window
         Bind(UndoMenuItem, _vm.UndoCommand, Key.Z);
         Bind(RedoMenuItem, _vm.RedoCommand, Key.Y);
         // Ctrl+Shift+Z also redoes (the macOS / many-apps convention).
-        var redoBinding = new KeyBinding { Gesture = new KeyGesture(Key.Z, cmd | KeyModifiers.Shift), Command = _vm.RedoCommand };
+        var redoGesture = new KeyGesture(Key.Z, cmd | KeyModifiers.Shift);
+        var redoBinding = new KeyBinding { Gesture = redoGesture, Command = _vm.RedoCommand };
         KeyBindings.Add(redoBinding);
         _documentKeyBindings.Add(redoBinding);
+        // macOS menus show Cmd+Shift+Z for Redo.
+        if (cmd.HasFlag(KeyModifiers.Meta))
+            RedoMenuItem.InputGesture = redoGesture;
+        // Ctrl/Cmd+Shift+L opens the active column's filter, like Excel. Handled in OnGlobalKeyDown.
+        FilterColumnMenuItem.InputGesture = new KeyGesture(Key.L, cmd | KeyModifiers.Shift);
     }
 
     private async void OnGlobalKeyDown(object? sender, KeyEventArgs e)
@@ -169,6 +202,25 @@ public partial class MainWindow : Window
         {
             e.Handled = true;
             await ShowCommandPaletteAsync(_vm);
+            return;
+        }
+
+        if (command && shift && e.Key == Key.L)
+        {
+            e.Handled = true;
+            FilterActiveColumn();
+            return;
+        }
+
+        // Ctrl/Cmd+W closes the active tab (the macOS convention). Tabs with unsaved changes stay open.
+        if (command && !shift && e.Key == Key.W && _workspace is { } tabs)
+        {
+            e.Handled = true;
+            var active = tabs.Documents.FirstOrDefault(tab => ReferenceEquals(tab.Document, tabs.ActiveDocument));
+            if (active?.CloseCommand.CanExecute(null) == true)
+                active.CloseCommand.Execute(null);
+            else if (_vm is not null)
+                _vm.StatusText = _vm.IsDirty ? "Save this tab before closing it." : "The last tab stays open.";
             return;
         }
 
@@ -224,7 +276,10 @@ public partial class MainWindow : Window
         Add("Sort Z to A", "—", document.SortDescendingCommand, "descending", document.IsEditable && document.CurrentColumnIndex < document.Columns.Count);
         Add("Clear sort", "—", document.ClearSortCommand, "remove sorting", document.IsEditable && document.HasSort);
         Add("Apply sort to file", "—", document.ApplySortToFileCommand, "permanent reorder", document.IsEditable && document.HasSort);
+        AddAction("Filter active column", Shortcut("Shift+L"), "filter dropdown values text number", document.IsEditable && document.CurrentColumnIndex < document.Columns.Count,
+            () => { FilterActiveColumn(); return Task.CompletedTask; });
         Add("Clear all filters", "—", document.ClearAllFiltersCommand, "remove filters", document.IsEditable && document.HasFilters);
+        Add("Load entire file for editing", "—", document.LoadForEditingCommand, "large read-only edit", document.IsLargeFile && !document.IsBusy);
         AddAction("Text to Columns", "—", "split delimiter", document.IsEditable && document.Columns.Count > 0, () => ShowTextToColumnsAsync(document));
         AddAction("Merge Columns", "—", "combine join concatenate", document.IsEditable && document.Columns.Count > 1, () => ShowMergeColumnsAsync(document));
         AddAction("Trim Whitespace in Active Column", "—", "clean spaces", document.IsEditable && document.Columns.Count > 0,
@@ -294,6 +349,9 @@ public partial class MainWindow : Window
     private async void OnFontClick(object? sender, RoutedEventArgs e)
         => await ShowFontDialogAsync(_vm);
 
+    /// <summary>Opens View > Font… (also used by the macOS application menu).</summary>
+    public async void ShowFontDialog() => await ShowFontDialogAsync(_vm);
+
     private async Task ShowFontDialogAsync(MainViewModel? document)
     {
         var result = await new FontDialog(DisplaySettings.Current).ShowDialog<AppSettings?>(this);
@@ -325,6 +383,28 @@ public partial class MainWindow : Window
     }
 
     // ----- Sort / filter dropdown -----
+
+    private void OnFilterColumnClick(object? sender, RoutedEventArgs e) => FilterActiveColumn();
+
+    /// <summary>Data > Filter Active Column: the header dropdown for the active column, reachable without a mouse.</summary>
+    private void FilterActiveColumn()
+    {
+        if (_vm is null) return;
+        if (Sheet.IsEditing) Sheet.CommitEdit(refocus: false);
+        if (!_vm.IsEditable)
+        {
+            _vm.StatusText = _vm.IsLargeFile
+                ? "Large files open read-only. Choose File > Load Entire File for Editing to filter them."
+                : "Wait for the current operation to finish.";
+            return;
+        }
+        if (Sheet.ActiveColumn >= _vm.Columns.Count)
+        {
+            _vm.StatusText = "Select a cell in a column with data to filter it.";
+            return;
+        }
+        ShowColumnMenu(Sheet.ActiveColumn);
+    }
 
     /// <summary>Opens the Excel style sort/filter dropdown for a column.</summary>
     private void ShowColumnMenu(int column)
@@ -402,6 +482,9 @@ public partial class MainWindow : Window
 
     // ----- Header context menus -----
 
+    /// <summary>"Cmd+X" on macOS, "Ctrl+X" elsewhere, for menu gesture text.</summary>
+    private string CommandGesture(string key) => $"{(CommandModifier.HasFlag(KeyModifiers.Meta) ? "Cmd" : "Ctrl")}+{key}";
+
     private static MenuItem Item(string header, Action action, bool enabled = true, string? gesture = null)
     {
         var item = new MenuItem { Header = header, IsEnabled = enabled };
@@ -421,9 +504,9 @@ public partial class MainWindow : Window
         {
             Items =
             {
-                Item("Cu_t", async () => await CopySelectionAsync(cut: true), enabled: singleCell || hasData, gesture: "Ctrl+X"),
-                Item("_Copy", async () => await CopySelectionAsync(cut: false), gesture: "Ctrl+C"),
-                Item("_Paste", async () => await PasteSelectionAsync(), gesture: "Ctrl+V"),
+                Item("Cu_t", async () => await CopySelectionAsync(cut: true), enabled: singleCell || hasData, gesture: CommandGesture("X")),
+                Item("_Copy", async () => await CopySelectionAsync(cut: false), gesture: CommandGesture("C")),
+                Item("_Paste", async () => await PasteSelectionAsync(), gesture: CommandGesture("V")),
                 new MenuItem
                 {
                     Header = "Paste _Special",
@@ -494,17 +577,17 @@ public partial class MainWindow : Window
                     if (Clipboard is not { } clip) return;
                     await clip.SetTextAsync(vm.CopyText(rows, columns));
                     vm.ClearCells(rows, columns);
-                }, enabled: columns.Count > 0, gesture: "Ctrl+X"),
+                }, enabled: columns.Count > 0, gesture: CommandGesture("X")),
                 Item("_Copy", async () =>
                 {
                     if (Clipboard is { } clip) await clip.SetTextAsync(vm.CopyText(rows, columns));
                     vm.StatusText = columns.Count == 1 ? $"Copied column {name}" : $"Copied {columns.Count} columns";
-                }, enabled: columns.Count > 0, gesture: "Ctrl+C"),
+                }, enabled: columns.Count > 0, gesture: CommandGesture("C")),
                 Item("_Paste", async () =>
                 {
                     if (Clipboard is { } clip && await clip.TryGetTextAsync() is { } text)
                         vm.PasteBlock(0, left, text);
-                }, gesture: "Ctrl+V"),
+                }, gesture: CommandGesture("V")),
                 new Separator(),
                 Item("Insert Column _Left", () => vm.InsertColumnAt(column), enabled: column <= vm.Columns.Count),
                 Item("Insert Column _Right", () => vm.InsertColumnAt(column + 1), enabled: column < vm.Columns.Count),
@@ -570,17 +653,17 @@ public partial class MainWindow : Window
                     if (Clipboard is not { } clip) return;
                     await clip.SetTextAsync(vm.CopyText(rows, vm.AllColumns));
                     vm.ClearCells(rows, vm.AllColumns);
-                }, enabled: hasData, gesture: "Ctrl+X"),
+                }, enabled: hasData, gesture: CommandGesture("X")),
                 Item("_Copy", async () =>
                 {
                     if (Clipboard is { } clip) await clip.SetTextAsync(vm.CopyText(rows, vm.AllColumns));
                     vm.StatusText = rows.Count == 1 ? "Copied row" : $"Copied {rows.Count} rows";
-                }, enabled: hasData, gesture: "Ctrl+C"),
+                }, enabled: hasData, gesture: CommandGesture("C")),
                 Item("_Paste", async () =>
                 {
                     if (Clipboard is { } clip && await clip.TryGetTextAsync() is { } text)
                         vm.PasteBlock(top, 0, text);
-                }, gesture: "Ctrl+V"),
+                }, gesture: CommandGesture("V")),
                 new Separator(),
                 Item($"Insert {plural} _Above", () => vm.InsertRows(top, count, below: false), enabled: canInsert),
                 Item($"Insert {plural} _Below", () => vm.InsertRows(top + count, count, below: true), enabled: hasData),
