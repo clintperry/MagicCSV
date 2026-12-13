@@ -39,6 +39,8 @@ On first launch the native Skia and HarfBuzz libraries are unpacked to a per-use
 
 **macOS.** The packaged app registers for `.csv`, `.tsv`/`.tab` and plain-text files, so it appears under Finder's **Open With** and opens files you double-click or drop on its Dock icon. After installing a new build, copy it to Applications (replacing the old one) so Launch Services picks up the file types. Control+click works as a right-click in the grid, menus and shortcuts use Cmd, the application menu has **About MagicCSV**, and quitting with Cmd+Q asks before discarding unsaved tabs. On Windows and Linux, files passed on the command line (for example by "Open with") open in their own tabs.
 
+**Automatic Mac updates.** The **Mac latest build** workflow builds the macOS app on every push to `main` (every merged pull request) and publishes it to the rolling `mac-latest` pre-release. Run `bash tools/install-macos-auto-update.sh` once on a Mac to install a LaunchAgent that checks every 10 minutes and at login, and installs a new build into `/Applications` when one is available. It waits while MagicCSV is open so unsaved edits are never lost, and shows a notification after updating. The log is `~/Library/Logs/MagicCSV-updater.log`; `--uninstall` turns it off.
+
 The **Release** GitHub Actions workflow builds all three platforms. Run it from the Actions tab to download the builds as artifacts, or push a tag such as `v1.0.0` to attach them to a GitHub release. On Linux, run `chmod +x` on the downloaded executable. The macOS `.dmg` contains `MagicCSV.app`; drag the app to Applications to install it. The macOS app targets Apple Silicon and is not signed or notarized, so on first launch use right-click > Open to approve it in Gatekeeper.
 
 ## Editing
