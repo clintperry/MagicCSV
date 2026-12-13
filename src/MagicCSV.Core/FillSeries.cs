@@ -77,12 +77,19 @@ public static partial class FillSeries
     /// of the contiguous block of data in the column to the left (or, failing that, to the right).
     /// Returns <paramref name="row"/> itself when there is nothing to fill.
     /// </summary>
-    public static int FindFillDownEnd(IReadOnlyList<IReadOnlyList<string>> rows, int row, int column)
+    public static int FindFillDownEnd(IReadOnlyList<IReadOnlyList<string>> rows, int row, int column) =>
+        FindFillDownEnd(rows, row, column, column);
+
+    /// <summary>
+    /// The same for a selection spanning columns <paramref name="left"/> to <paramref name="right"/>,
+    /// whose last row is <paramref name="row"/>: the column left of the selection decides, or else the one to its right.
+    /// </summary>
+    public static int FindFillDownEnd(IReadOnlyList<IReadOnlyList<string>> rows, int row, int left, int right)
     {
         if (row < 0 || row >= rows.Count - 1)
             return row;
 
-        foreach (int neighbor in (ReadOnlySpan<int>)[column - 1, column + 1])
+        foreach (int neighbor in (ReadOnlySpan<int>)[left - 1, right + 1])
         {
             if (neighbor < 0 || !HasValue(rows[row + 1], neighbor))
                 continue;

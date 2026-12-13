@@ -975,61 +975,76 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     /// Fills from the source cell to the target cell (same row or same column, in grid coordinates).
     /// Series mode steps numbers and trailing numbers; copy mode repeats the value.
     /// </summary>
-    public int FillRange(int row, int column, int targetRow, int targetColumn, FillMode mode)
+    public int FillRange(int row, int column, int targetRow, int targetColumn, FillMode mode) =>
+        FillBlock(row, column, row, column, targetRow, targetColumn, mode);
+
+    /// <summary>
+    /// Fills from a block of cells (top..bottom, left..right) out to the target cell, the way Excel's fill
+    /// handle does: down or up fills each column, right or left fills each row. A source of several cells
+    /// repeats; in series mode each repeat steps by the source's length (1, 2 → 3, 4, 5, 6).
+    /// </summary>
+    public int FillBlock(int top, int left, int bottom, int right, int targetRow, int targetColumn, FillMode mode)
     {
-        if (!IsEditable || !IsCell(row, column) || targetRow < 0 || targetColumn < 0 ||
-            targetRow >= ViewRowCount || targetColumn >= ViewColumnCount) return 0;
+        if (!IsEditable || !IsCell(top, left) || !IsCell(bottom, right) || top > bottom || left > right ||
+            targetRow < 0 || targetColumn < 0 || targetRow >= ViewRowCount || targetColumn >= ViewColumnCount) return 0;
+        bool vertical = targetRow > bottom || targetRow < top;
+        bool horizontal = targetColumn > right || targetColumn < left;
+        if (!vertical && !horizontal) return 0;
         int filled = 0;
-        ChangeCells("Fill", Math.Max(row, targetRow), Math.Max(column, targetColumn),
-            () => filled = FillRangeCore(row, column, targetRow, targetColumn, mode));
+        ChangeCells("Fill", Math.Max(bottom, targetRow), Math.Max(right, targetColumn),
+            () => filled = FillBlockCore(top, left, bottom, right, vertical ? targetRow : top, vertical ? left : targetColumn, mode));
         return filled;
     }
 
-    private int FillRangeCore(int row, int column, int targetRow, int targetColumn, FillMode mode)
+    private int FillBlockCore(int top, int left, int bottom, int right, int targetRow, int targetColumn, FillMode mode)
     {
-        if (!IsCell(row, column) || !IsCell(targetRow, targetColumn)) return 0;
-
-        var seed = Rows[row][column];
         int filled = 0;
-        if (_formulas.IsFormula(seed))
+        bool formulas = false;
+
+        void FillCell(int sourceRow, int sourceColumn, int row, int column, long steps)
         {
-            // Formulas fill like Excel: relative references move with each cell, whatever the mode.
-            int seedSource = Rows[row].SourceIndex;
-            if (targetRow != row)
+            if (!IsCell(row, column) || !IsCell(sourceRow, sourceColumn)) return;
+            var seed = Rows[sourceRow][sourceColumn];
+            if (_formulas.IsFormula(seed))
             {
-                int dir = Math.Sign(targetRow - row);
-                for (int r = row + dir; r != targetRow + dir; r += dir, filled++)
-                    Rows[r][column] = FormulaReferences.Offset(seed, Rows[r].SourceIndex - seedSource, 0);
+                // Formulas fill like Excel: relative references move with each cell, whatever the mode.
+                Rows[row][column] = FormulaReferences.Offset(seed, Rows[row].SourceIndex - Rows[sourceRow].SourceIndex, column - sourceColumn);
+                formulas = true;
             }
-            else if (targetColumn != column)
+            else
             {
-                int dir = Math.Sign(targetColumn - column);
-                for (int c = column + dir; c != targetColumn + dir; c += dir, filled++)
-                    Rows[row][c] = FormulaReferences.Offset(seed, 0, c - column);
+                Rows[row][column] = mode == FillMode.Copy ? seed : FillSeries.Offset(seed, steps);
             }
-            if (filled > 0)
-                StatusText = $"Filled the formula into {filled} cell{(filled == 1 ? "" : "s")}";
-            return filled;
+            filled++;
         }
-        if (targetRow != row)
+
+        if (targetRow > bottom || targetRow < top)
         {
-            int dir = Math.Sign(targetRow - row);
-            var values = FillSeries.Generate(seed, Math.Abs(targetRow - row), mode, dir);
-            for (int i = 0; i < values.Count; i++)
-                Rows[row + dir * (i + 1)][column] = values[i];
-            filled = values.Count;
+            int dir = targetRow > bottom ? 1 : -1, height = bottom - top + 1;
+            int count = dir > 0 ? targetRow - bottom : top - targetRow;
+            for (int c = left; c <= right; c++)
+                for (int i = 0; i < count; i++)
+                {
+                    int source = dir > 0 ? top + i % height : bottom - i % height;
+                    FillCell(source, c, (dir > 0 ? bottom : top) + dir * (i + 1), c, (long)dir * height * (i / height + 1));
+                }
         }
-        else if (targetColumn != column)
+        else if (targetColumn > right || targetColumn < left)
         {
-            int dir = Math.Sign(targetColumn - column);
-            var values = FillSeries.Generate(seed, Math.Abs(targetColumn - column), mode, dir);
-            for (int i = 0; i < values.Count; i++)
-                Rows[row][column + dir * (i + 1)] = values[i];
-            filled = values.Count;
+            int dir = targetColumn > right ? 1 : -1, width = right - left + 1;
+            int count = dir > 0 ? targetColumn - right : left - targetColumn;
+            for (int r = top; r <= bottom; r++)
+                for (int i = 0; i < count; i++)
+                {
+                    int source = dir > 0 ? left + i % width : right - i % width;
+                    FillCell(r, source, r, (dir > 0 ? right : left) + dir * (i + 1), (long)dir * width * (i / width + 1));
+                }
         }
 
         if (filled > 0)
-            StatusText = $"Filled {filled} cell{(filled == 1 ? "" : "s")} {(mode == FillMode.Copy ? "with the same value" : "as a series")}";
+            StatusText = formulas
+                ? $"Filled {filled:N0} cell{(filled == 1 ? "" : "s")}; formulas adjust their references"
+                : $"Filled {filled:N0} cell{(filled == 1 ? "" : "s")} {(mode == FillMode.Copy ? "with the same values" : "as a series")}";
         return filled;
     }
 
@@ -1037,17 +1052,25 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     /// Double-click on the fill handle: fills down as far as the data in the neighboring column goes.
     /// Returns the last row filled, or <paramref name="row"/> if nothing was filled.
     /// </summary>
-    public int FillDown(int row, int column, FillMode mode)
+    public int FillDown(int row, int column, FillMode mode) => FillDownBlock(row, column, row, column, mode);
+
+    /// <summary>
+    /// Double-click on the fill handle of a selection (for example one row of cells): fills every selected
+    /// column down as far as the data next to the selection goes. Returns the last row filled.
+    /// </summary>
+    public int FillDownBlock(int top, int left, int bottom, int right, FillMode mode)
     {
-        if (!IsEditable) return row;
-        if (!IsCell(row, column)) return row;
-        int end = FillSeries.FindFillDownEnd(Rows.Select(r => (IReadOnlyList<string>)r.Cells).ToList(), row, column);
-        if (end == row)
+        if (!IsEditable || !IsCell(top, left)) return bottom;
+        right = Math.Min(right, Columns.Count - 1);
+        bottom = Math.Min(bottom, Rows.Count - 1);
+        if (right < left || bottom < top) return bottom;
+        int end = FillSeries.FindFillDownEnd(Rows.Select(r => (IReadOnlyList<string>)r.Cells).ToList(), bottom, left, right);
+        if (end == bottom)
         {
-            StatusText = "Nothing to fill: double-click fills down to match the data in the column next to it. Drag the handle instead.";
-            return row;
+            StatusText = "Nothing to fill: double-click fills down to match the data in the column next to the selection. Drag the handle instead.";
+            return bottom;
         }
-        FillRange(row, column, end, column, mode);
+        FillBlock(top, left, bottom, right, end, left, mode);
         return end;
     }
 

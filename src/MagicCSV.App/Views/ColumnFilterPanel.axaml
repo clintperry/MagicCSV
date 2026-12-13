@@ -5,6 +5,11 @@
              Width="260"
              FontSize="{DynamicResource GridFontSize}"
              FontFamily="{DynamicResource GridFontFamily}">
+    <UserControl.Resources>
+        <!-- Fluent sizes check boxes at 32px tall (touch size), which makes the value list sparse.
+             The theme also uses this resource for the box's own row, so rows become compact like Excel's. -->
+        <x:Double x:Key="CheckBoxMinHeight">20</x:Double>
+    </UserControl.Resources>
     <UserControl.Styles>
         <Style Selector="Button.menu">
             <Setter Property="HorizontalAlignment" Value="Stretch" />
@@ -55,7 +60,7 @@
                          ScrollViewer.HorizontalScrollBarVisibility="Auto">
                     <ListBox.Styles>
                         <Style Selector="ListBoxItem">
-                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="Padding" Value="0,1" />
                             <Setter Property="MinHeight" Value="0" />
                         </Style>
                     </ListBox.Styles>

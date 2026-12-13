@@ -71,4 +71,19 @@ public class FillSeriesTests
         var rows = Table(["1", ""], ["", ""], ["", ""]);
         Assert.Equal(0, FillSeries.FindFillDownEnd(rows, 0, 0));
     }
+
+    [Fact]
+    public void FindFillDownEnd_for_a_row_selection_uses_the_columns_beside_it()
+    {
+        // Columns 1 and 2 selected on row 0; column 0 has data down to row 3.
+        var rows = Table(["a", "1", "x", ""], ["b", "", "", ""], ["c", "", "", ""], ["d", "", "", ""], ["", "", "", ""]);
+        Assert.Equal(3, FillSeries.FindFillDownEnd(rows, 0, 1, 2));
+    }
+
+    [Fact]
+    public void FindFillDownEnd_for_a_selection_falls_back_to_the_right_side()
+    {
+        var rows = Table(["1", "2", "k"], ["", "", "k"], ["", "", ""]);
+        Assert.Equal(1, FillSeries.FindFillDownEnd(rows, 0, 0, 1));
+    }
 }

@@ -97,6 +97,9 @@ public sealed class SheetView : Control
         public int Column { get; } = column;
         public int TargetRow { get; set; } = row;
         public int TargetColumn { get; set; } = column;
+        /// <summary>For a fill drag: the far corner of the source block (Row, Column is its top left).</summary>
+        public int Bottom { get; init; } = row;
+        public int Right { get; init; } = column;
         public Point StartPoint { get; init; }
         public double StartX { get; init; }
         public double StartWidth { get; init; }
@@ -146,11 +149,11 @@ public sealed class SheetView : Control
     /// <summary>A cell was right-clicked (the cell is selected, or it was already).</summary>
     public event Action<int, int>? CellMenuRequested;
 
-    /// <summary>The fill handle was dragged from a cell to another in the same row or column.</summary>
-    public event Action<int, int, int, int, FillMode>? FillRequested;
+    /// <summary>The fill handle of a block of cells (top, left, bottom, right) was dragged to a target cell (row, column).</summary>
+    public event Action<(int Top, int Left, int Bottom, int Right), int, int, FillMode>? FillRequested;
 
-    /// <summary>The fill handle was double-clicked.</summary>
-    public event Action<int, int, FillMode>? FillDownRequested;
+    /// <summary>The fill handle of a block of cells (top, left, bottom, right) was double-clicked.</summary>
+    public event Action<(int Top, int Left, int Bottom, int Right), FillMode>? FillDownRequested;
 
     /// <summary>In-cell editing started; the text box is the editor (for formula help).</summary>
     public event Action<TextBox>? EditStarted;
@@ -505,10 +508,28 @@ public sealed class SheetView : Control
         return new Rect(right - FilterButtonSize - 3, (_headerHeight - FilterButtonSize) / 2, FilterButtonSize, FilterButtonSize);
     }
 
+    /// <summary>
+    /// The cells the fill handle fills from: the selection, with a whole-row selection cut at the last
+    /// column of data (so selecting a row puts the handle on its last cell). Null for whole columns.
+    /// </summary>
+    private (int Top, int Left, int Bottom, int Right)? FillSource()
+    {
+        if (_vm is null) return null;
+        var (top, left, bottom, right) = Selection;
+        if (IsSingleCell) return (top, left, bottom, right);
+        if (IsWholeColumns) return null;
+        if (IsWholeRows)
+        {
+            if (_vm.Columns.Count == 0) return null;
+            right = Math.Min(right, _vm.Columns.Count - 1);
+        }
+        return (top, left, bottom, right);
+    }
+
     private Point? FillHandleCenter()
     {
-        if (ComparisonMode || _editing || !IsSingleCell) return null;
-        var rect = CellRect(ActiveRow, ActiveColumn);
+        if (ComparisonMode || _editing || FillSource() is not { } source) return null;
+        var rect = CellRect(source.Bottom, source.Right);
         var area = CellArea;
         var corner = rect.BottomRight;
         if (rect.Width <= 0 || corner.X <= area.Left || corner.X > area.Right + 1 || corner.Y <= area.Top || corner.Y > area.Bottom + 1)
@@ -766,9 +787,10 @@ public sealed class SheetView : Control
                     context.FillRectangle(Brushes.Black, new Rect(corner.X - FillHandleSize / 2 - 0.5, corner.Y - FillHandleSize / 2 - 0.5, FillHandleSize, FillHandleSize));
             }
 
-            if (_drag is { Kind: DragKind.Fill } fill && (fill.TargetRow != fill.Row || fill.TargetColumn != fill.Column))
+            if (_drag is { Kind: DragKind.Fill } fill && IsOutsideFillSource(fill))
             {
-                var preview = CellRect(fill.Row, fill.Column).Union(CellRect(fill.TargetRow, fill.TargetColumn));
+                var preview = CellRect(fill.Row, fill.Column).Union(CellRect(fill.Bottom, fill.Right))
+                    .Union(CellRect(fill.TargetRow, fill.TargetColumn));
                 var dashed = new Pen(foreground, 1.5) { DashStyle = new DashStyle([3, 2], 0) };
                 context.DrawRectangle(null, dashed, preview.Deflate(1));
             }
@@ -915,6 +937,9 @@ public sealed class SheetView : Control
         return -1;
     }
 
+    private static bool IsOutsideFillSource(Drag fill) =>
+        fill.TargetRow < fill.Row || fill.TargetRow > fill.Bottom || fill.TargetColumn < fill.Column || fill.TargetColumn > fill.Right;
+
     private bool IsOverFillHandle(Point p) =>
         FillHandleCenter() is { } c && Math.Abs(p.X - c.X) <= FillHandleSize && Math.Abs(p.Y - c.Y) <= FillHandleSize;
 
@@ -1028,14 +1053,21 @@ public sealed class SheetView : Control
                 if (IsOverFillHandle(p))
                 {
                     var mode = e.KeyModifiers.HasFlag(CommandModifier) ? FillMode.Series : FillMode.Copy;
+                    var fillSource = FillSource()!.Value;
                     if (e.ClickCount >= 2)
                     {
                         _drag = null;
-                        FillDownRequested?.Invoke(ActiveRow, ActiveColumn, mode);
+                        FillDownRequested?.Invoke(fillSource, mode);
                     }
                     else
                     {
-                        StartDrag(DragKind.Fill, ActiveRow, ActiveColumn, p, e);
+                        _drag = new Drag(DragKind.Fill, fillSource.Top, fillSource.Left)
+                        {
+                            Bottom = fillSource.Bottom, Right = fillSource.Right, StartPoint = p, LastPoint = p,
+                        };
+                        e.Pointer.Capture(this);
+                        _scrollTimer.Start();
+                        InvalidateVisual();
                     }
                     break;
                 }
@@ -1121,8 +1153,10 @@ public sealed class SheetView : Control
                 InvalidateVisual();
                 break;
             case DragKind.Fill:
-                // Excel fills in one direction only: whichever the pointer has moved further in.
-                if (Math.Abs(row - drag.Row) >= Math.Abs(column - drag.Column)) column = drag.Column;
+                // Excel fills in one direction only: whichever the pointer has moved further out of the source block.
+                int outRows = row > drag.Bottom ? row - drag.Bottom : row < drag.Row ? drag.Row - row : 0;
+                int outColumns = column > drag.Right ? column - drag.Right : column < drag.Column ? drag.Column - column : 0;
+                if (outRows >= outColumns) column = drag.Column;
                 else row = drag.Row;
                 drag.TargetRow = row;
                 drag.TargetColumn = column;
@@ -1155,8 +1189,8 @@ public sealed class SheetView : Control
         EndDrag();
         e.Pointer.Capture(null);
 
-        if (drag.Kind == DragKind.Fill && (drag.TargetRow != drag.Row || drag.TargetColumn != drag.Column))
-            FillRequested?.Invoke(drag.Row, drag.Column, drag.TargetRow, drag.TargetColumn, mode);
+        if (drag.Kind == DragKind.Fill && IsOutsideFillSource(drag))
+            FillRequested?.Invoke((drag.Row, drag.Column, drag.Bottom, drag.Right), drag.TargetRow, drag.TargetColumn, mode);
     }
 
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
@@ -1181,16 +1215,19 @@ public sealed class SheetView : Control
 
         bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
         bool command = e.KeyModifiers.HasFlag(CommandModifier);
+        bool jump = command || e.KeyModifiers.HasFlag(KeyModifiers.Control);
 
         switch (e.Key)
         {
             case Key.Escape when _drag is not null:
                 EndDrag();
                 break;
-            case Key.Up: Move(-1, 0, shift, command); break;
-            case Key.Down: Move(1, 0, shift, command); break;
-            case Key.Left: Move(0, -1, shift, command); break;
-            case Key.Right: Move(0, 1, shift, command); break;
+            // Cmd/Ctrl+Arrow jumps to the edge of the data; with Shift it extends the selection there (Excel's
+            // Ctrl+Shift+Down). On macOS both Cmd and Ctrl work, as in Excel for Mac.
+            case Key.Up: Move(-1, 0, shift, jump); break;
+            case Key.Down: Move(1, 0, shift, jump); break;
+            case Key.Left: Move(0, -1, shift, jump); break;
+            case Key.Right: Move(0, 1, shift, jump); break;
             case Key.PageUp: Move(-_visibleRows, 0, shift, false); break;
             case Key.PageDown: Move(_visibleRows, 0, shift, false); break;
             case Key.Tab: Move(0, shift ? -1 : 1, false, false); break;

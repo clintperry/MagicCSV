@@ -38,8 +38,9 @@ public partial class MainWindow : Window
         Sheet.ColumnHeaderMenuRequested += ShowColumnHeaderMenu;
         Sheet.RowHeaderMenuRequested += ShowRowHeaderMenu;
         Sheet.CellMenuRequested += ShowCellMenu;
-        Sheet.FillRequested += (row, column, targetRow, targetColumn, mode) => _vm?.FillRange(row, column, targetRow, targetColumn, mode);
-        Sheet.FillDownRequested += (row, column, mode) => _vm?.FillDown(row, column, mode);
+        Sheet.FillRequested += (source, targetRow, targetColumn, mode) =>
+            _vm?.FillBlock(source.Top, source.Left, source.Bottom, source.Right, targetRow, targetColumn, mode);
+        Sheet.FillDownRequested += (source, mode) => _vm?.FillDownBlock(source.Top, source.Left, source.Bottom, source.Right, mode);
 
         // Tunnel so clipboard keys are seen before the sheet's own handling.
         Sheet.AddHandler(KeyDownEvent, OnSheetKeyDown, RoutingStrategies.Tunnel);
@@ -62,6 +63,8 @@ public partial class MainWindow : Window
         FormulaBar.KeyDown += OnFormulaBarKeyDown;
         FormulaBar.LostFocus += (_, _) => CommitFormulaBar(refocusSheet: false);
         MultilineCellEditor.KeyDown += OnMultilineCellEditorKeyDown;
+        FindTextBox.KeyDown += OnFindTextBoxKeyDown;
+        FindTextBox.TextChanged += (_, _) => FindStatusText.Text = string.Empty;
 
         DisplaySettings.Changed += (_, _) => Sheet.ApplyDisplaySettings();
     }
@@ -188,7 +191,28 @@ public partial class MainWindow : Window
             RedoMenuItem.InputGesture = redoGesture;
         // Ctrl/Cmd+Shift+L opens the active column's filter, like Excel. Handled in OnGlobalKeyDown.
         FilterColumnMenuItem.InputGesture = new KeyGesture(Key.L, cmd | KeyModifiers.Shift);
+
+        // Shown in the menus; the keys themselves are handled in OnGlobalKeyDown and by the sheet,
+        // so that in a text box Cut/Copy/Paste/Select All still act on the text.
+        bool mac = IsMac;
+        CloseTabMenuItem.InputGesture = new KeyGesture(Key.W, cmd);
+        CutMenuItem.InputGesture = new KeyGesture(Key.X, cmd);
+        CopyMenuItem.InputGesture = new KeyGesture(Key.C, cmd);
+        PasteMenuItem.InputGesture = new KeyGesture(Key.V, cmd);
+        SelectAllMenuItem.InputGesture = new KeyGesture(Key.A, cmd);
+        FindMenuItem.InputGesture = new KeyGesture(Key.F, cmd);
+        FindNextMenuItem.InputGesture = mac ? new KeyGesture(Key.G, cmd) : new KeyGesture(Key.F3);
+        FindPreviousMenuItem.InputGesture = mac ? new KeyGesture(Key.G, cmd | KeyModifiers.Shift) : new KeyGesture(Key.F3, KeyModifiers.Shift);
+        FindReplaceMenuItem.InputGesture = ReplaceGesture;
+        CommandPaletteMenuItem.InputGesture = new KeyGesture(Key.P, cmd | KeyModifiers.Shift);
     }
+
+    /// <summary>True on macOS, where the command key is Cmd and Cmd+H hides the app.</summary>
+    private bool IsMac => CommandModifier.HasFlag(KeyModifiers.Meta);
+
+    /// <summary>Find and Replace: Ctrl+H like Excel, or Cmd+Option+F on macOS (Cmd+H hides the app there).</summary>
+    private KeyGesture ReplaceGesture =>
+        IsMac ? new KeyGesture(Key.F, CommandModifier | KeyModifiers.Alt) : new KeyGesture(Key.H, CommandModifier);
 
     private async void OnGlobalKeyDown(object? sender, KeyEventArgs e)
     {
@@ -224,10 +248,34 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (command && !shift && e.Key == Key.H)
+        bool alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
+        if (command && !shift && (e.Key == Key.H || alt && e.Key == Key.F))
         {
             e.Handled = true;
             await ShowFindReplaceAsync(_vm);
+            return;
+        }
+
+        if (command && !shift && !alt && e.Key == Key.F)
+        {
+            e.Handled = true;
+            ShowFindBar();
+            return;
+        }
+
+        // Find next / previous: F3 and Shift+F3 (Windows), Cmd/Ctrl+G and Cmd/Ctrl+Shift+G (macOS and browsers).
+        if (e.Key == Key.F3 && (e.KeyModifiers & ~KeyModifiers.Shift) == KeyModifiers.None || command && !alt && e.Key == Key.G)
+        {
+            e.Handled = true;
+            FindInSheet(forward: !shift);
+            return;
+        }
+
+        // Ctrl+Tab / Ctrl+Shift+Tab switch tabs, like browsers (Ctrl on every platform).
+        if (e.Key == Key.Tab && e.KeyModifiers.HasFlag(KeyModifiers.Control) && _workspace is { Documents.Count: > 1 })
+        {
+            e.Handled = true;
+            SwitchDocument(shift ? -1 : 1);
             return;
         }
 
@@ -270,7 +318,10 @@ public partial class MainWindow : Window
         Add("Save As", Shortcut("Shift+S"), document.SaveAsCommand, "export", document.IsEditable);
         Add("Undo", Shortcut("Z"), document.UndoCommand, "edit");
         Add("Redo", Shortcut("Y"), document.RedoCommand, "edit", true);
-        AddAction("Find and Replace", Shortcut("H"), "regex search replace", document.IsEditable, () => ShowFindReplaceAsync(document));
+        AddAction("Find", Shortcut("F"), "search look for", true, () => { ShowFindBar(); return Task.CompletedTask; });
+        AddAction("Find next", IsMac ? Shortcut("G") : "F3", "search again", true, () => { FindInSheet(forward: true); return Task.CompletedTask; });
+        AddAction("Find previous", IsMac ? Shortcut("Shift+G") : "Shift+F3", "search back", true, () => { FindInSheet(forward: false); return Task.CompletedTask; });
+        AddAction("Find and Replace", IsMac ? "Cmd+Option+F" : Shortcut("H"), "regex search replace", document.IsEditable, () => ShowFindReplaceAsync(document));
         AddAction("Sort by multiple columns", "—", "multi-level sort data", document.IsEditable && document.Columns.Count > 0, () => ShowSortDialogAsync(document));
         Add("Sort A to Z", "—", document.SortAscendingCommand, "ascending", document.IsEditable && document.CurrentColumnIndex < document.Columns.Count);
         Add("Sort Z to A", "—", document.SortDescendingCommand, "descending", document.IsEditable && document.CurrentColumnIndex < document.Columns.Count);
@@ -336,6 +387,32 @@ public partial class MainWindow : Window
         if (result is { IsEnabled: true })
             await result.Execute();
     }
+
+    private void OnCommandPaletteClick(object? sender, RoutedEventArgs e) => _ = ShowCommandPaletteAsync(_vm);
+
+    private void OnCloseTabClick(object? sender, RoutedEventArgs e)
+    {
+        if (_workspace is not { } tabs) return;
+        var active = tabs.Documents.FirstOrDefault(tab => ReferenceEquals(tab.Document, tabs.ActiveDocument));
+        if (active?.CloseCommand.CanExecute(null) == true)
+            active.CloseCommand.Execute(null);
+        else if (_vm is not null)
+            _vm.StatusText = _vm.IsDirty ? "Save this tab before closing it." : "The last tab stays open.";
+    }
+
+    private async void OnCutClick(object? sender, RoutedEventArgs e) { CommitBeforeCommand(); await CopySelectionAsync(cut: true); }
+    private async void OnCopyClick(object? sender, RoutedEventArgs e) { CommitBeforeCommand(); await CopySelectionAsync(cut: false); }
+    private async void OnPasteClick(object? sender, RoutedEventArgs e) { CommitBeforeCommand(); await PasteSelectionAsync(); }
+    private void OnSelectAllClick(object? sender, RoutedEventArgs e) => Sheet.SelectAll();
+
+    private void CommitBeforeCommand()
+    {
+        if (Sheet.IsEditing) Sheet.CommitEdit(refocus: false);
+        CommitFormulaBar(refocusSheet: false);
+    }
+
+    private async void OnKeyboardShortcutsClick(object? sender, RoutedEventArgs e) =>
+        await new KeyboardShortcutsWindow(IsMac).ShowDialog(this);
 
     private void SwitchDocument(int direction)
     {
@@ -765,14 +842,115 @@ public partial class MainWindow : Window
     private async void OnFindReplaceClick(object? sender, RoutedEventArgs e)
         => await ShowFindReplaceAsync(_vm);
 
+    private async void OnFindBarReplaceClick(object? sender, RoutedEventArgs e)
+        => await ShowFindReplaceAsync(_vm);
+
     private async Task ShowFindReplaceAsync(MainViewModel? document)
     {
         if (document is not { IsEditable: true } vm) return;
         if (Sheet.IsEditing) Sheet.CommitEdit(refocus: false);
         CommitFormulaBar(refocusSheet: false);
-        var request = await new FindReplaceDialog().ShowDialog<FindReplaceRequest?>(this);
+        // Start from what the find bar was looking for; as a regex, plain text is escaped.
+        string? initial = FindBar.IsVisible && !string.IsNullOrEmpty(FindTextBox.Text)
+            ? (FindRegexBox.IsChecked == true ? FindTextBox.Text : Regex.Escape(FindTextBox.Text))
+            : null;
+        var request = await new FindReplaceDialog(initial, ignoreCase: FindMatchCaseBox.IsChecked != true).ShowDialog<FindReplaceRequest?>(this);
         if (request is not null)
             await vm.ReplaceRegexAsync(request.Pattern, request.Replacement, request.IgnoreCase);
+    }
+
+    // ----- Find bar -----
+
+    private void OnFindClick(object? sender, RoutedEventArgs e) => ShowFindBar();
+    private void OnFindNextClick(object? sender, RoutedEventArgs e) => FindInSheet(forward: true);
+    private void OnFindPreviousClick(object? sender, RoutedEventArgs e) => FindInSheet(forward: false);
+    private void OnCloseFindBarClick(object? sender, RoutedEventArgs e) => CloseFindBar();
+
+    /// <summary>Ctrl/Cmd+F: shows the find bar with its text selected, ready to type.</summary>
+    private void ShowFindBar()
+    {
+        CommitBeforeCommand();
+        FindBar.IsVisible = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            FindTextBox.Focus();
+            FindTextBox.SelectAll();
+        });
+    }
+
+    private void CloseFindBar()
+    {
+        FindBar.IsVisible = false;
+        FindStatusText.Text = string.Empty;
+        Sheet.Focus();
+    }
+
+    private void OnFindTextBoxKeyDown(object? sender, KeyEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case Key.Enter:
+                e.Handled = true;
+                FindInSheet(forward: !e.KeyModifiers.HasFlag(KeyModifiers.Shift));
+                break;
+            case Key.Escape:
+                e.Handled = true;
+                CloseFindBar();
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Selects the next (or previous) cell whose shown value matches the find bar, searching row by row
+    /// from the active cell and wrapping around, and reports "3 of 12 matches".
+    /// </summary>
+    private void FindInSheet(bool forward)
+    {
+        if (string.IsNullOrEmpty(FindTextBox.Text))
+        {
+            ShowFindBar();
+            return;
+        }
+        if (_vm is not { } vm) return;
+        CommitBeforeCommand();
+        if (vm.IsLargeFile)
+        {
+            FindStatusText.Text = "Load the entire file (File menu) to search it.";
+            return;
+        }
+
+        CellSearch search;
+        try
+        {
+            search = new CellSearch(FindTextBox.Text, new CellSearchOptions(
+                MatchCase: FindMatchCaseBox.IsChecked == true,
+                EntireCell: FindEntireCellBox.IsChecked == true,
+                UseRegex: FindRegexBox.IsChecked == true));
+        }
+        catch (ArgumentException ex)
+        {
+            FindStatusText.Text = $"Invalid regular expression: {ex.Message}";
+            return;
+        }
+
+        int rows = vm.Rows.Count, columns = vm.Columns.Count;
+        try
+        {
+            var found = search.FindNext(vm.DisplayAt, rows, columns, Sheet.ActiveRow, Sheet.ActiveColumn, forward);
+            if (found is not { } cell)
+            {
+                FindStatusText.Text = "No matches";
+                vm.StatusText = $"Cannot find \"{FindTextBox.Text}\"";
+                return;
+            }
+            Sheet.SelectCell(cell.Row, cell.Column);
+            var (count, position) = search.Count(vm.DisplayAt, rows, columns, cell.Row, cell.Column);
+            FindStatusText.Text = count == 1 ? "1 match" : $"{position:N0} of {count:N0} matches";
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            FindStatusText.Text = "The regular expression took too long.";
+        }
     }
 
     // ----- Text to columns -----

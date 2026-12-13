@@ -45,6 +45,7 @@
                           ToolTip.Tip="This file opened read-only because it is large. Load all of it into memory to edit, sort and filter it." />
                 <MenuItem x:Name="SaveMenuItem" Header="_Save" Command="{Binding SaveCommand}" IsEnabled="{Binding IsEditable}" />
                 <MenuItem x:Name="SaveAsMenuItem" Header="Save _As…" Command="{Binding SaveAsCommand}" IsEnabled="{Binding IsEditable}" />
+                <MenuItem x:Name="CloseTabMenuItem" Header="_Close Tab" Click="OnCloseTabClick" />
                 <MenuItem Header="Save _Formulas in File" ToggleType="CheckBox" IsChecked="{Binding SaveFormulas}"
                           IsEnabled="{Binding IsEditable}"
                           ToolTip.Tip="On: formula cells are saved as formulas (=LEFT(A1,3)). Off: they are saved as their results, which other programs can read." />
@@ -61,10 +62,18 @@
                 <MenuItem Header="Load Entire File for _Editing" Command="{Binding LoadForEditingCommand}" IsVisible="{Binding IsLargeFile}"
                           ToolTip.Tip="This file opened read-only because it is large. Load all of it into memory to edit, sort and filter it." />
                 <Separator IsVisible="{Binding IsLargeFile}" />
-                <MenuItem IsEnabled="{Binding IsEditable}" Header="_Find and Replace…" Click="OnFindReplaceClick" />
-                <Separator />
                 <MenuItem IsEnabled="{Binding IsEditable}" x:Name="UndoMenuItem" Header="{Binding UndoHeader}" Command="{Binding UndoCommand}" />
                 <MenuItem IsEnabled="{Binding IsEditable}" x:Name="RedoMenuItem" Header="{Binding RedoHeader}" Command="{Binding RedoCommand}" />
+                <Separator />
+                <MenuItem IsEnabled="{Binding IsEditable}" x:Name="CutMenuItem" Header="Cu_t" Click="OnCutClick" />
+                <MenuItem IsEnabled="{Binding IsEditable}" x:Name="CopyMenuItem" Header="_Copy" Click="OnCopyClick" />
+                <MenuItem IsEnabled="{Binding IsEditable}" x:Name="PasteMenuItem" Header="_Paste" Click="OnPasteClick" />
+                <MenuItem x:Name="SelectAllMenuItem" Header="Select _All" Click="OnSelectAllClick" />
+                <Separator />
+                <MenuItem x:Name="FindMenuItem" Header="_Find…" Click="OnFindClick" />
+                <MenuItem x:Name="FindNextMenuItem" Header="Find _Next" Click="OnFindNextClick" />
+                <MenuItem x:Name="FindPreviousMenuItem" Header="Find Pre_vious" Click="OnFindPreviousClick" />
+                <MenuItem IsEnabled="{Binding IsEditable}" x:Name="FindReplaceMenuItem" Header="Find and _Replace…" Click="OnFindReplaceClick" />
                 <Separator />
                 <MenuItem IsEnabled="{Binding IsEditable}" Header="Insert Row _Above" Command="{Binding InsertRowAboveCommand}" />
                 <MenuItem IsEnabled="{Binding IsEditable}" x:Name="InsertRowBelowMenuItem" Header="Insert Row _Below" Command="{Binding InsertRowBelowCommand}" />
@@ -105,6 +114,8 @@
                           ToolTip.Tip="Replace every formula with its current result." />
             </MenuItem>
             <MenuItem Header="_View">
+                <MenuItem x:Name="CommandPaletteMenuItem" Header="_Command Palette…" Click="OnCommandPaletteClick" />
+                <Separator />
                 <MenuItem Header="_Font…" Click="OnFontClick" />
                 <Separator />
                 <MenuItem Header="_Freeze Panes" Click="OnFreezePanesClick"
@@ -118,6 +129,8 @@
                 <MenuItem Header="AutoFit _All Columns" Click="OnAutoFitAllClick" IsEnabled="{Binding IsEditable}" />
             </MenuItem>
             <MenuItem Header="_Help">
+                <MenuItem x:Name="KeyboardShortcutsMenuItem" Header="_Keyboard Shortcuts" Click="OnKeyboardShortcutsClick" />
+                <Separator />
                 <MenuItem Header="_About MagicCSV" Click="OnAboutClick" />
             </MenuItem>
         </Menu>
@@ -151,6 +164,32 @@
                         Click="OnMultilineCellEditorClick" Margin="8,0,0,0"
                         ToolTip.Tip="Open the active cell in a multiline side editor." />
             </Grid>
+        </Border>
+
+        <!-- Find bar (Ctrl/Cmd+F): finds cells without replacing anything. Esc closes it. -->
+        <Border x:Name="FindBar" DockPanel.Dock="Top" IsVisible="False" BorderThickness="0,0,0,1" Padding="6,4"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
+                Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
+            <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="4">
+                <TextBox x:Name="FindTextBox" Width="260" PlaceholderText="Find" MinHeight="0" Padding="5,2"
+                         VerticalContentAlignment="Center"
+                         ToolTip.Tip="Enter finds the next match, Shift+Enter the previous one. Esc closes." />
+                <Button x:Name="FindPreviousButton" Content="▲" Click="OnFindPreviousClick" Padding="8,2" MinHeight="0"
+                        VerticalAlignment="Center" ToolTip.Tip="Previous match (Shift+Enter)" />
+                <Button x:Name="FindNextButton" Content="▼" Click="OnFindNextClick" Padding="8,2" MinHeight="0"
+                        VerticalAlignment="Center" ToolTip.Tip="Next match (Enter)" />
+                <CheckBox x:Name="FindMatchCaseBox" Content="Match case" MinHeight="0" VerticalAlignment="Center" />
+                <CheckBox x:Name="FindEntireCellBox" Content="Entire cell" MinHeight="0" VerticalAlignment="Center"
+                          ToolTip.Tip="Match only cells whose whole text is the search text." />
+                <CheckBox x:Name="FindRegexBox" Content="Regex" MinHeight="0" VerticalAlignment="Center"
+                          ToolTip.Tip="Treat the search text as a regular expression." />
+                <TextBlock x:Name="FindStatusText" VerticalAlignment="Center" Margin="6,0"
+                           Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                <Button Content="Replace…" Click="OnFindBarReplaceClick" Padding="8,2" MinHeight="0" VerticalAlignment="Center"
+                        IsEnabled="{Binding IsEditable}" ToolTip.Tip="Open Find and Replace" />
+                <Button Content="×" Click="OnCloseFindBarClick" Padding="8,2" MinHeight="0" VerticalAlignment="Center"
+                        ToolTip.Tip="Close (Esc)" />
+            </WrapPanel>
         </Border>
 
         <!-- The sheet draws only the cells in view, so it can show A to XFD and 1,048,576 rows. -->
