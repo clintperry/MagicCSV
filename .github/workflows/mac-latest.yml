@@ -1,0 +1,52 @@
+name: Mac latest build
+
+# Builds the macOS app from every push to main (every merged pull request) and publishes it
+# to the rolling "mac-latest" pre-release. Macs set up with tools/install-macos-auto-update.sh
+# download and install that build automatically.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-latest
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: Test
+        run: dotnet test
+
+      - name: Publish and package
+        shell: bash
+        run: |
+          base=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/MagicCSV.App/MagicCSV.App.csproj | head -1)
+          version="${base}-main.${GITHUB_RUN_NUMBER}"
+          dotnet publish src/MagicCSV.App -p:PublishProfile=osx-arm64 -p:Version="$version"
+          bash tools/package-macos-app.sh artifacts/publish/osx-arm64 dist "$version"
+          printf '%s\n' "$GITHUB_SHA" > dist/commit.txt
+          printf '%s\n' "$version" > dist/version.txt
+
+      - name: Replace the mac-latest pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release delete mac-latest --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create mac-latest \
+            dist/MagicCSV-macos-arm64.zip dist/MagicCSV-macos-arm64.dmg dist/commit.txt dist/version.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "MagicCSV for Mac (latest main)" \
+            --notes "Built automatically from ${GITHUB_SHA} on main. Installed automatically on Macs set up with tools/install-macos-auto-update.sh."
