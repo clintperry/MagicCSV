@@ -941,7 +941,11 @@ public sealed class SheetView : Control
         bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
         var (top, left, bottom, right) = Selection;
 
-        if (point.Properties.IsRightButtonPressed)
+        // On macOS, Control+click is the standard secondary click (for one-button mice and trackpads
+        // without "secondary click" turned on), so it opens the same menus as a right-click.
+        bool contextClick = point.Properties.IsRightButtonPressed ||
+            OperatingSystem.IsMacOS() && point.Properties.IsLeftButtonPressed && e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        if (contextClick)
         {
             switch (region)
             {

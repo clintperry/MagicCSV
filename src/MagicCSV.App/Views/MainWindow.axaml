@@ -41,6 +41,8 @@
                 <MenuItem x:Name="NewMenuItem" Header="_New" Command="{Binding NewCommand}" />
                 <MenuItem x:Name="OpenMenuItem" Header="_Open…" Command="{Binding OpenCommand}" />
                 <Separator />
+                <MenuItem Header="Load Entire File for _Editing" Command="{Binding LoadForEditingCommand}" IsVisible="{Binding IsLargeFile}"
+                          ToolTip.Tip="This file opened read-only because it is large. Load all of it into memory to edit, sort and filter it." />
                 <MenuItem x:Name="SaveMenuItem" Header="_Save" Command="{Binding SaveCommand}" IsEnabled="{Binding IsEditable}" />
                 <MenuItem x:Name="SaveAsMenuItem" Header="Save _As…" Command="{Binding SaveAsCommand}" IsEnabled="{Binding IsEditable}" />
                 <MenuItem Header="Save _Formulas in File" ToggleType="CheckBox" IsChecked="{Binding SaveFormulas}"
@@ -55,43 +57,51 @@
                 <Separator />
                 <MenuItem Header="E_xit" Click="OnExitClick" />
             </MenuItem>
-            <MenuItem Header="_Edit" IsEnabled="{Binding IsEditable}">
-                <MenuItem Header="_Find and Replace…" Click="OnFindReplaceClick" />
+            <MenuItem Header="_Edit">
+                <MenuItem Header="Load Entire File for _Editing" Command="{Binding LoadForEditingCommand}" IsVisible="{Binding IsLargeFile}"
+                          ToolTip.Tip="This file opened read-only because it is large. Load all of it into memory to edit, sort and filter it." />
+                <Separator IsVisible="{Binding IsLargeFile}" />
+                <MenuItem IsEnabled="{Binding IsEditable}" Header="_Find and Replace…" Click="OnFindReplaceClick" />
                 <Separator />
-                <MenuItem x:Name="UndoMenuItem" Header="{Binding UndoHeader}" Command="{Binding UndoCommand}" />
-                <MenuItem x:Name="RedoMenuItem" Header="{Binding RedoHeader}" Command="{Binding RedoCommand}" />
+                <MenuItem IsEnabled="{Binding IsEditable}" x:Name="UndoMenuItem" Header="{Binding UndoHeader}" Command="{Binding UndoCommand}" />
+                <MenuItem IsEnabled="{Binding IsEditable}" x:Name="RedoMenuItem" Header="{Binding RedoHeader}" Command="{Binding RedoCommand}" />
                 <Separator />
-                <MenuItem Header="Insert Row _Above" Command="{Binding InsertRowAboveCommand}" />
-                <MenuItem x:Name="InsertRowBelowMenuItem" Header="Insert Row _Below" Command="{Binding InsertRowBelowCommand}" />
-                <MenuItem Header="_Delete Row" Command="{Binding DeleteRowCommand}" />
+                <MenuItem IsEnabled="{Binding IsEditable}" Header="Insert Row _Above" Command="{Binding InsertRowAboveCommand}" />
+                <MenuItem IsEnabled="{Binding IsEditable}" x:Name="InsertRowBelowMenuItem" Header="Insert Row _Below" Command="{Binding InsertRowBelowCommand}" />
+                <MenuItem IsEnabled="{Binding IsEditable}" Header="_Delete Row" Command="{Binding DeleteRowCommand}" />
                 <Separator />
-                <MenuItem Header="Insert Column _Left" Command="{Binding InsertColumnLeftCommand}" />
-                <MenuItem Header="Insert Column _Right" Command="{Binding InsertColumnRightCommand}" />
-                <MenuItem Header="Delete _Column" Command="{Binding DeleteColumnCommand}" />
+                <MenuItem IsEnabled="{Binding IsEditable}" Header="Insert Column _Left" Command="{Binding InsertColumnLeftCommand}" />
+                <MenuItem IsEnabled="{Binding IsEditable}" Header="Insert Column _Right" Command="{Binding InsertColumnRightCommand}" />
+                <MenuItem IsEnabled="{Binding IsEditable}" Header="Delete _Column" Command="{Binding DeleteColumnCommand}" />
             </MenuItem>
-            <MenuItem Header="_Data" IsEnabled="{Binding IsEditable}">
-                <MenuItem Header="_Sort…" Click="OnSortClick" />
+            <MenuItem Header="_Data">
+                <MenuItem Header="Load Entire File for _Editing" Command="{Binding LoadForEditingCommand}" IsVisible="{Binding IsLargeFile}"
+                          ToolTip.Tip="This file opened read-only because it is large. Load all of it into memory to edit, sort and filter it." />
+                <Separator IsVisible="{Binding IsLargeFile}" />
+                <MenuItem IsEnabled="{Binding IsEditable}" Header="_Sort…" Click="OnSortClick" />
                 <Separator />
-                <MenuItem Header="Sort _A to Z" Command="{Binding SortAscendingCommand}" />
-                <MenuItem Header="Sort _Z to A" Command="{Binding SortDescendingCommand}" />
+                <MenuItem IsEnabled="{Binding IsEditable}" Header="Sort _A to Z" Command="{Binding SortAscendingCommand}" />
+                <MenuItem IsEnabled="{Binding IsEditable}" Header="Sort _Z to A" Command="{Binding SortDescendingCommand}" />
                 <MenuItem Header="C_lear Sort" Command="{Binding ClearSortCommand}" IsEnabled="{Binding HasSort}" />
                 <MenuItem Header="Apply Sort to _File" Command="{Binding ApplySortToFileCommand}" IsEnabled="{Binding HasSort}"
                           ToolTip.Tip="Reorder the rows in the file to match the current sort. Sorting is otherwise view-only." />
                 <Separator />
+                <MenuItem IsEnabled="{Binding IsEditable}" x:Name="FilterColumnMenuItem" Header="_Filter Active Column…" Click="OnFilterColumnClick"
+                          ToolTip.Tip="Open the sort and filter list for the active column. You can also click the arrow in a column header." />
                 <MenuItem Header="Clear All _Filters" Command="{Binding ClearAllFiltersCommand}" IsEnabled="{Binding HasFilters}" />
                 <Separator />
-                <MenuItem x:Name="TextToColumnsMenuItem" Header="_Split Column…" Click="OnTextToColumnsClick" />
-                <MenuItem Header="_Merge Columns…" Click="OnMergeColumnsClick" />
-                <MenuItem Header="Trim Whitespace in Active Column" Click="OnTrimColumnClick" />
-                <MenuItem Header="Change Case in Active Column">
-                    <MenuItem Header="UPPERCASE" Click="OnUppercaseColumnClick" />
-                    <MenuItem Header="lowercase" Click="OnLowercaseColumnClick" />
-                    <MenuItem Header="Title Case" Click="OnTitleCaseColumnClick" />
+                <MenuItem IsEnabled="{Binding IsEditable}" x:Name="TextToColumnsMenuItem" Header="_Split Column…" Click="OnTextToColumnsClick" />
+                <MenuItem IsEnabled="{Binding IsEditable}" Header="_Merge Columns…" Click="OnMergeColumnsClick" />
+                <MenuItem IsEnabled="{Binding IsEditable}" Header="Trim Whitespace in Active Column" Click="OnTrimColumnClick" />
+                <MenuItem IsEnabled="{Binding IsEditable}" Header="Change Case in Active Column">
+                    <MenuItem IsEnabled="{Binding IsEditable}" Header="UPPERCASE" Click="OnUppercaseColumnClick" />
+                    <MenuItem IsEnabled="{Binding IsEditable}" Header="lowercase" Click="OnLowercaseColumnClick" />
+                    <MenuItem IsEnabled="{Binding IsEditable}" Header="Title Case" Click="OnTitleCaseColumnClick" />
                 </MenuItem>
-                <MenuItem Header="_Transpose Table" Click="OnTransposeTableClick" />
-                <MenuItem Header="Remove Duplicate _Rows…" Click="OnRemoveDuplicateRowsClick" />
+                <MenuItem IsEnabled="{Binding IsEditable}" Header="_Transpose Table" Click="OnTransposeTableClick" />
+                <MenuItem IsEnabled="{Binding IsEditable}" Header="Remove Duplicate _Rows…" Click="OnRemoveDuplicateRowsClick" />
                 <Separator />
-                <MenuItem Header="Con_vert Formulas to Values" Command="{Binding ConvertFormulasToValuesCommand}"
+                <MenuItem IsEnabled="{Binding IsEditable}" Header="Con_vert Formulas to Values" Command="{Binding ConvertFormulasToValuesCommand}"
                           ToolTip.Tip="Replace every formula with its current result." />
             </MenuItem>
             <MenuItem Header="_View">

@@ -13,7 +13,11 @@ namespace MagicCSV.App.ViewModels;
 
 public partial class MainViewModel : ViewModelBase, IDisposable
 {
-    private const long LargeFileThreshold = 8 * 1024 * 1024;
+    /// <summary>
+    /// Files at least this big open in the low-memory, read-only streaming mode. Smaller files load
+    /// fully and are editable. Large files can still be loaded for editing with File > Load Entire File for Editing.
+    /// </summary>
+    private const long LargeFileThreshold = 32L * 1024 * 1024;
 
     private readonly IFileDialogService? _files;
     private CsvDocument _document = CsvDocument.CreateEmpty(columns: 1, rows: 0);
@@ -116,6 +120,12 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     public partial bool IsBusy { get; set; }
 
     public bool IsEditable => !IsLargeFile && !IsBusy;
+
+    /// <summary>An empty Untitled sheet that was never saved or edited, safe to replace with an opened file.</summary>
+    public bool IsBlank => _currentFile is null && !IsDirty && !IsLargeFile && !IsBusy;
+
+    /// <summary>True when this tab shows <paramref name="file"/>.</summary>
+    public bool IsShowingFile(IStorageFile file) => _currentFile is not null && SameFile(_currentFile, file);
     public bool IsFormulaBarReadOnly => !IsEditable;
     public bool CanRunFileOperation => !IsBusy;
 
@@ -364,9 +374,10 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
                 if (index is not null)
                 {
+                    long megabytes = stream.Length / (1024 * 1024);
                     LoadLargeFile(index, file);
                     stream = null;
-                    StatusText = $"Opened {file.Name} in low-memory read-only mode";
+                    StatusText = $"Opened {file.Name} read-only because it is {megabytes:N0} MB. Choose File > Load Entire File for Editing to edit, sort or filter it.";
                     return true;
                 }
             }
@@ -388,12 +399,42 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
+    /// <summary>
+    /// Loads a file that opened in low-memory read-only mode fully into memory so it can be edited,
+    /// sorted and filtered like a smaller file.
+    /// </summary>
+    [RelayCommand]
+    private async Task LoadForEditingAsync()
+    {
+        if (!IsLargeFile || IsBusy || _currentFile is not { } file) return;
+
+        IsBusy = true;
+        StatusText = $"Loading all of {file.Name} for editing. This can take a while for very large files...";
+        try
+        {
+            CsvDocument doc;
+            await using (var stream = await file.OpenReadAsync())
+                doc = await Task.Run(() => CsvDocument.LoadAsync(stream));
+            IsBusy = false;
+            LoadDocument(doc, file);
+            StatusText = $"Loaded {file.Name} for editing";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OutOfMemoryException or InvalidDataException)
+        {
+            StatusText = $"Could not load {file.Name} for editing: {ex.Message}";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
     [RelayCommand]
     private async Task SaveAsync()
     {
         if (!IsEditable)
         {
-            StatusText = IsLargeFile ? "Large files are read-only in low-memory mode." : "Wait for the current operation to finish.";
+            StatusText = IsLargeFile ? "Large files open read-only. Choose File > Load Entire File for Editing to edit them." : "Wait for the current operation to finish.";
             return;
         }
         if (_currentFile is null)
@@ -409,7 +450,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         if (!IsEditable)
         {
-            StatusText = IsLargeFile ? "Large files are read-only in low-memory mode." : "Wait for the current operation to finish.";
+            StatusText = IsLargeFile ? "Large files open read-only. Choose File > Load Entire File for Editing to edit them." : "Wait for the current operation to finish.";
             return;
         }
         if (_files is null) return;
@@ -784,7 +825,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         if (!IsEditable)
         {
-            StatusText = IsLargeFile ? "Large files are read-only in low-memory mode." : "Wait for the current operation to finish.";
+            StatusText = IsLargeFile ? "Large files open read-only. Choose File > Load Entire File for Editing to edit them." : "Wait for the current operation to finish.";
             return 0;
         }
 
@@ -1329,7 +1370,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     /// <summary>Rows the grid shows: the (filtered) data rows, then empty rows up to the sheet's last row.</summary>
     public int ViewRowCount => _largeFile is { } large
         ? Math.Max(1, large.RowCount)
-        : Rows.Count + Math.Max(0, CsvDocument.MaxRows - _allRows.Count);
+        : Math.Max(1, Rows.Count + Math.Max(0, CsvDocument.MaxRows - _allRows.Count));
 
     /// <summary>Columns the grid shows (A to XFD).</summary>
     public int ViewColumnCount => CsvDocument.MaxColumns;
