@@ -14,8 +14,10 @@ public sealed class FindReplaceDialog : Window
     private readonly CheckBox _ignoreCase = new() { Content = "Ignore case" };
     private readonly TextBlock _error = new() { IsVisible = false, Foreground = Avalonia.Media.Brushes.IndianRed, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
 
-    public FindReplaceDialog()
+    public FindReplaceDialog(string? pattern = null, bool ignoreCase = false)
     {
+        _pattern.Text = pattern;
+        _ignoreCase.IsChecked = ignoreCase;
         Title = "Find and Replace";
         Width = 480;
         SizeToContent = SizeToContent.Height;
@@ -51,7 +53,11 @@ public sealed class FindReplaceDialog : Window
             },
         };
 
-        Opened += (_, _) => _pattern.Focus();
+        Opened += (_, _) =>
+        {
+            _pattern.Focus();
+            _pattern.SelectAll();
+        };
     }
 
     private void Accept()
