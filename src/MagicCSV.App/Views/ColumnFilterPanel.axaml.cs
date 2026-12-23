@@ -1,6 +1,5 @@
 using Avalonia.Controls;
 using Avalonia.Input;
-using CommunityToolkit.Mvvm.ComponentModel;
 using Avalonia.Controls.Primitives;
 using MagicCSV.Core;
 
@@ -14,24 +13,13 @@ public enum FilterMenuChoice
     Top10, AboveAverage, BelowAverage, Custom,
 }
 
-/// <summary>One value in a column's filter list.</summary>
-public sealed partial class FilterItem(string value, bool isChecked) : ObservableObject
-{
-    public string Value { get; } = value;
-    public string Display => Value.Length == 0 ? "(Blanks)" : Value;
-
-    [ObservableProperty]
-    public partial bool IsChecked { get; set; } = isChecked;
-}
-
 /// <summary>
 /// Excel style dropdown shown from a column header: sort buttons, a searchable checklist of
 /// the column's distinct values, and OK / Cancel.
 /// </summary>
 public partial class ColumnFilterPanel : UserControl
 {
-    private readonly List<FilterItem> _items = [];
-    private List<FilterItem> _visible = [];
+    private readonly FilterChecklist _checklist;
     private bool _updatingSelectAll;
 
     /// <summary>Design-time constructor.</summary>
@@ -43,12 +31,8 @@ public partial class ColumnFilterPanel : UserControl
         InitializeComponent();
         BuildConditionMenu(isNumeric, currentFilter);
 
-        foreach (var v in values)
-        {
-            var item = new FilterItem(v, allowed is null || allowed.Contains(v));
-            item.PropertyChanged += (_, _) => UpdateSelectAll();
-            _items.Add(item);
-        }
+        _checklist = new FilterChecklist(values, allowed);
+        _checklist.Changed += UpdateSelectAll;
 
         ClearFilterButton.Content = $"Clear filter from \"{columnName}\"";
         ClearFilterButton.IsEnabled = allowed is not null;
@@ -60,13 +44,13 @@ public partial class ColumnFilterPanel : UserControl
         SortDescendingButton.Click += (_, _) => Finish(() => SortRequested?.Invoke(SortDirection.Descending));
         ClearSortButton.Click += (_, _) => Finish(() => SortRequested?.Invoke(null));
         ClearFilterButton.Click += (_, _) => Finish(() => FilterRequested?.Invoke(null));
-        OkButton.Click += (_, _) => Finish(() => FilterRequested?.Invoke(BuildFilter()));
+        OkButton.Click += (_, _) => Finish(() => FilterRequested?.Invoke(_checklist.BuildFilter()));
         CancelButton.Click += (_, _) => Finish(null);
 
         SearchBox.TextChanged += (_, _) => ApplySearch();
         SearchBox.KeyDown += (_, e) =>
         {
-            if (e.Key == Key.Enter) { Finish(() => FilterRequested?.Invoke(BuildFilter())); e.Handled = true; }
+            if (e.Key == Key.Enter) { Finish(() => FilterRequested?.Invoke(_checklist.BuildFilter())); e.Handled = true; }
         };
         SelectAllBox.IsCheckedChanged += (_, _) => OnSelectAllChanged();
 
@@ -134,45 +118,23 @@ public partial class ColumnFilterPanel : UserControl
 
     private void ApplySearch()
     {
-        var term = SearchBox.Text?.Trim() ?? string.Empty;
-        _visible = term.Length == 0
-            ? _items
-            : _items.Where(i => i.Display.Contains(term, StringComparison.CurrentCultureIgnoreCase)).ToList();
-
-        // Like Excel: searching selects exactly the matches; OK then filters to them.
-        if (term.Length > 0)
-            foreach (var item in _items) item.IsChecked = _visible.Contains(item);
-
-        ValuesList.ItemsSource = _visible;
-        UpdateSelectAll();
+        _checklist.Search(SearchBox.Text);
+        ValuesList.ItemsSource = _checklist.Visible;
     }
 
     private void OnSelectAllChanged()
     {
         if (_updatingSelectAll || SelectAllBox.IsChecked is null) return;
-        bool check = SelectAllBox.IsChecked == true;
-        _updatingSelectAll = true;
-        foreach (var item in _visible) item.IsChecked = check;
-        _updatingSelectAll = false;
-        UpdateSelectAll();
+        _checklist.SetVisibleChecked(SelectAllBox.IsChecked == true);
     }
 
     private void UpdateSelectAll()
     {
-        if (_updatingSelectAll) return;
         _updatingSelectAll = true;
-        int checkedCount = _visible.Count(i => i.IsChecked);
-        SelectAllBox.IsChecked = checkedCount == 0 ? false : checkedCount == _visible.Count ? true : null;
+        SelectAllBox.IsChecked = _checklist.VisibleChecked;
         _updatingSelectAll = false;
 
-        OkButton.IsEnabled = _items.Any(i => i.IsChecked);
-        CountText.Text = $"{_items.Count(i => i.IsChecked)} of {_items.Count} values selected";
-    }
-
-    /// <summary>Null when everything is checked (no filter needed).</summary>
-    private IReadOnlyCollection<string>? BuildFilter()
-    {
-        var selected = _items.Where(i => i.IsChecked).Select(i => i.Value).ToList();
-        return selected.Count == _items.Count ? null : selected;
+        OkButton.IsEnabled = _checklist.CheckedCount > 0;
+        CountText.Text = $"{_checklist.CheckedCount} of {_checklist.Items.Count} values selected";
     }
 }
